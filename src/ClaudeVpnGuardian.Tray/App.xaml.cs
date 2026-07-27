@@ -3,6 +3,8 @@ using System.ServiceProcess;
 using System.Windows;
 using System.Windows.Forms;
 using System.Windows.Threading;
+using ClaudeVpnGuardian.Interop;
+using ClaudeVpnGuardian.Models;
 using ClaudeVpnGuardian.Tray.Models;
 using ClaudeVpnGuardian.Tray.Services;
 using ClaudeVpnGuardian.Tray.Windows;
@@ -195,6 +197,9 @@ public partial class App : System.Windows.Application
         menu.Items.Add("Restart Service", null, async (_, _) => await SafeInvokeAsync("Restart Service", DoRestartServiceAsync));
         menu.Items.Add("Reapply Protection", null, async (_, _) => await SafeInvokeAsync("Reapply Protection", DoReapplyProtectionAsync));
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Close Claude && Disable Protection", null, async (_, _) => await SafeInvokeAsync("Close Claude & Disable Protection", DoDisableProtectionAsync));
+        menu.Items.Add("Enable Protection && Launch Claude", null, async (_, _) => await SafeInvokeAsync("Enable Protection & Launch Claude", DoEnableProtectionAsync));
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Select VPN Adapter...", null, (_, _) => SafeInvoke("Select VPN Adapter", () => OpenWindow("AdapterSelectorWindow", () => new AdapterSelectorWindow())));
         menu.Items.Add("Run Diagnostics", null, (_, _) => SafeInvoke("Run Diagnostics", () => OpenWindow("DiagnosticsWindow", () => new DiagnosticsWindow())));
         menu.Items.Add("Open Configuration", null, (_, _) => SafeInvoke("Open Configuration", () => OpenWindow("ConfigWindow", () => new ConfigWindow())));
@@ -362,6 +367,131 @@ public partial class App : System.Windows.Application
             System.Windows.MessageBox.Show(
                 ok ? "Protection has been reapplied (service restarted)." : "Could not reapply protection - check that you approved the elevation prompt.",
                 "Reapply Protection", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _operationInProgress = false;
+            RefreshStatus();
+        }
+    }
+
+    /// <summary>
+    /// Closes Claude and turns protection fully off: kills the Claude process tree
+    /// (waiting for every process to actually exit), restores DNS/IPv6/firewall to
+    /// normal via the same elevated "--disable-protection" CLI mode Panic Reset uses,
+    /// then stops the Windows Service outright so monitoring truly stops - a plain
+    /// service restart would just re-engage fail-closed lockdown immediately, which is
+    /// the opposite of what this button is for.
+    /// </summary>
+    private async Task DoDisableProtectionAsync()
+    {
+        var confirm = System.Windows.MessageBox.Show(
+            "This will immediately close Claude Desktop and disable ALL VPN protection (firewall lockdown, DNS/IPv6 kill switch, " +
+            "and process monitoring) until you choose 'Enable Protection & Launch Claude' again. Continue?",
+            "Close Claude & Disable Protection", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes)
+        {
+            Log.Debug("Disable Protection cancelled by user");
+            return;
+        }
+
+        _operationInProgress = true;
+        try
+        {
+            var restoreResult = await GuardianCliInvoker.RunElevatedAsync("--disable-protection", TimeSpan.FromSeconds(45));
+            Log.Information(
+                "Disable Protection: restore result Launched={Launched}, ExitCode={ExitCode}, StdErr={StdErr}",
+                restoreResult.Launched, restoreResult.ExitCode, restoreResult.StdErr);
+
+            var stopped = await ServiceControlHelper.StopAsync();
+            Log.Information("Disable Protection: service stop result={Stopped}", stopped);
+
+            var success = restoreResult.Launched && restoreResult.ExitCode == 0 && stopped;
+            System.Windows.MessageBox.Show(
+                success
+                    ? "Claude has been closed and protection is now disabled. Network settings have been restored to normal. " +
+                      "Use 'Enable Protection & Launch Claude' when you're ready to resume."
+                    : "Disable Protection did not complete fully - Claude may have been closed, but restoring network settings or " +
+                      "stopping the service failed. See the tray/service log for details, or run Panic Reset.",
+                "Close Claude & Disable Protection", MessageBoxButton.OK, success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _operationInProgress = false;
+            RefreshStatus();
+        }
+    }
+
+    /// <summary>
+    /// Re-engages protection and only launches Claude if a FRESH health evaluation
+    /// (produced after this call started the service, never a stale leftover
+    /// snapshot) confirms the VPN adapter, default route, DNS, internet connectivity,
+    /// and public-IP/country check all pass - the exact same checks
+    /// VpnDetectionService.CheckHealthAsync already performs on every evaluation, so
+    /// this button adds no separate/parallel health-checking logic of its own. If the
+    /// service cannot be started, no fresh snapshot appears in time, or the VPN is
+    /// unhealthy, Claude is never launched and the reason is shown - protection stays
+    /// fail-closed regardless of the outcome, since starting the service alone already
+    /// re-engages lockdown.
+    /// </summary>
+    private async Task DoEnableProtectionAsync()
+    {
+        _operationInProgress = true;
+        try
+        {
+            var started = await ServiceControlHelper.StartAsync();
+            Log.Information("Enable Protection: service start result={Started}", started);
+            if (!started)
+            {
+                System.Windows.MessageBox.Show(
+                    "Could not start the ClaudeVpnGuardian service - check that you approved the elevation prompt. Claude was NOT launched.",
+                    "Enable Protection & Launch Claude", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            var requestedAtUtc = DateTime.UtcNow;
+            var deadlineUtc = requestedAtUtc.AddSeconds(30);
+            StatusSnapshot? snapshot = null;
+
+            while (DateTime.UtcNow < deadlineUtc)
+            {
+                await Task.Delay(1000);
+                var candidate = StatusSnapshotStore.Load();
+                if (candidate is not null && candidate.LastCheckUtc >= requestedAtUtc)
+                {
+                    snapshot = candidate;
+                    break;
+                }
+            }
+
+            if (snapshot is null)
+            {
+                Log.Warning("Enable Protection: no fresh VPN health evaluation within 30s of starting the service");
+                System.Windows.MessageBox.Show(
+                    "Protection is enabled (fail-closed) but could not confirm VPN health within 30 seconds. Claude was NOT launched. " +
+                    "Check 'Open Status' or 'Run Diagnostics'.",
+                    "Enable Protection & Launch Claude", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (!snapshot.VpnHealthy)
+            {
+                var reasons = snapshot.FailureReasons.Count > 0 ? string.Join("\n - ", snapshot.FailureReasons) : "Unknown reason";
+                Log.Warning("Enable Protection: VPN unhealthy, Claude NOT launched. Reasons: {Reasons}", reasons);
+                System.Windows.MessageBox.Show(
+                    $"Protection is enabled and fail-closed. Claude was NOT launched because the VPN is not healthy:\n\n - {reasons}\n\n" +
+                    "Fix the issue above, then try 'Enable Protection & Launch Claude' again.",
+                    "Enable Protection & Launch Claude", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            var launched = ClaudeProcessHelper.RestartClaude();
+            Log.Information("Enable Protection: VPN healthy, Claude launch result={Launched}", launched);
+            System.Windows.MessageBox.Show(
+                launched
+                    ? "VPN verified healthy. Protection and monitoring are active, and Claude has been launched."
+                    : "VPN verified healthy and protection is active, but Claude could not be launched automatically - start it manually.",
+                "Enable Protection & Launch Claude", MessageBoxButton.OK, launched ? MessageBoxImage.Information : MessageBoxImage.Warning);
         }
         finally
         {

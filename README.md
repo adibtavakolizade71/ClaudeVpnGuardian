@@ -57,17 +57,47 @@ process-termination code of its own. Everything it does is one of three things:
 2. **Launch `ClaudeVpnGuardian.exe` with a recovery/diagnostic flag** as a child
    process - `--panic-reset` (Emergency Restore / Panic Reset), `--diagnostics` (Run
    Diagnostics / Validate Selected Adapter), `--restore-backup <path>` (Backups
-   window). All of the actual logic for these lives in the guardian executable
-   (`PanicResetService`, `DiagnosticsService`, `BackupBundleService`), reusing the same
-   guard services the running Windows Service uses - the Tray only decides *when* to
-   invoke them and displays the result.
+   window), `--disable-protection` (Close Claude & Disable Protection, see below). All
+   of the actual logic for these lives in the guardian executable (`PanicResetService`,
+   `DiagnosticsService`, `BackupBundleService`, `ClaudeProcessGuardService`), reusing
+   the same guard services the running Windows Service uses - the Tray only decides
+   *when* to invoke them and displays the result.
 3. **Plain process/service management** that makes no security decision - restarting
-   Claude (kill + relaunch from its own last-known path), restarting the
-   `ClaudeVpnGuardian` service (`sc.exe`, elevated via a UAC prompt).
+   Claude (kill + relaunch from its own last-known path), restarting/stopping/starting
+   the `ClaudeVpnGuardian` service (`sc.exe`, elevated via a UAC prompt).
 
 Right-click menu: Open Status, Open Logs, Restart Claude, Restart Service, Reapply
-Protection, Select VPN Adapter..., Run Diagnostics, Open Configuration, Backups...,
-Emergency Restore, Panic Reset, About, Exit.
+Protection, Close Claude & Disable Protection, Enable Protection & Launch Claude,
+Select VPN Adapter..., Run Diagnostics, Open Configuration, Backups..., Emergency
+Restore, Panic Reset, About, Exit.
+
+### Disable Protection & Close Claude / Enable Protection & Launch Claude
+
+Two menu items let you deliberately pause protection (e.g. to use Claude without a
+VPN, or to troubleshoot) and resume it safely afterward, without ever leaving a gap
+where Claude can run unprotected:
+
+- **Close Claude & Disable Protection**: kills the entire Claude process tree and
+  waits for every process to actually exit, then restores DNS, IPv6, and firewall
+  settings to normal and flushes the DNS cache (the same restore path Panic Reset
+  uses), and finally **stops the Windows Service** so monitoring genuinely stops -
+  restarting the service alone would just re-engage fail-closed lockdown immediately,
+  which defeats the point of this button.
+- **Enable Protection & Launch Claude**: starts the service again (which immediately
+  re-engages fail-closed lockdown, exactly like a normal service start), then waits for
+  a **fresh** health evaluation (never a stale leftover snapshot from before the
+  service started) confirming the VPN adapter is up, the default route goes through
+  it, DNS resolves through it, internet connectivity works, and the public IP is not
+  from a blocked country (Iran, by default). Only if every check passes is Claude
+  launched. If any check fails, or no fresh evaluation appears within 30 seconds,
+  Claude is **not** launched, protection stays enabled and fail-closed, and a message
+  box explains why.
+
+Because protection is either fully running (service started, fail-closed by default,
+process-start events kill any Claude launch the instant the VPN is unhealthy) or fully
+stopped (service stopped, network restored to normal) - and Claude is only ever
+launched from the Tray after a fresh, post-start health check passes - there is no
+window where Claude can run while the VPN is unverified.
 
 **VPN adapter selection** no longer requires hand-editing `Vpn:AdapterPatterns` in
 `appsettings.json`: "Select VPN Adapter..." enumerates every adapter (friendly name,

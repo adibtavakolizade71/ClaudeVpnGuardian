@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Threading;
 using ClaudeVpnGuardian;
 using ClaudeVpnGuardian.Options;
 using ClaudeVpnGuardian.Services;
+using Microsoft.Extensions.Options;
 using Serilog;
 using Serilog.Events;
 
@@ -56,6 +58,11 @@ if (args.Contains("--panic-reset", StringComparer.OrdinalIgnoreCase))
 if (args.Contains("--diagnostics", StringComparer.OrdinalIgnoreCase))
 {
     return await RunDiagnosticsAsync();
+}
+
+if (args.Contains("--disable-protection", StringComparer.OrdinalIgnoreCase))
+{
+    return await RunDisableProtectionAsync();
 }
 
 var restoreBackupIndex = Array.FindIndex(args, a => string.Equals(a, "--restore-backup", StringComparison.OrdinalIgnoreCase));
@@ -208,6 +215,54 @@ static async Task<int> RunDiagnosticsAsync()
 
     Log.CloseAndFlush();
     return report.OverallPassed ? 0 : 1;
+}
+
+static async Task<int> RunDisableProtectionAsync()
+{
+    Log.Warning("--disable-protection invoked: closing Claude and restoring normal network operation (protection stays off until re-enabled)");
+    using var host = BuildOneShotHost(Array.Empty<string>());
+
+    var claudeGuard = host.Services.GetRequiredService<IClaudeProcessGuardService>();
+    await claudeGuard.TerminateAsync(CancellationToken.None);
+
+    var claudeOptions = host.Services.GetRequiredService<IOptionsMonitor<ClaudeOptions>>().CurrentValue;
+    await WaitForClaudeExitAsync(claudeOptions, TimeSpan.FromSeconds(15));
+
+    var panicReset = host.Services.GetRequiredService<IPanicResetService>();
+    var result = await panicReset.RunAsync(CancellationToken.None);
+
+    foreach (var step in result.Steps)
+    {
+        Console.WriteLine(step);
+    }
+
+    Console.WriteLine(result.Success
+        ? "Claude closed and network state restored. Protection is now disabled."
+        : "Claude closed, but one or more restore steps failed - see the steps above and the log file for details.");
+
+    Log.CloseAndFlush();
+    return result.Success ? 0 : 1;
+}
+
+static async Task WaitForClaudeExitAsync(ClaudeOptions options, TimeSpan timeout)
+{
+    var names = (options.ProcessNames.Count > 0 ? options.ProcessNames : new List<string> { "Claude" })
+        .Select(n => n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? n[..^4] : n)
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    var deadline = DateTime.UtcNow + timeout;
+    while (DateTime.UtcNow < deadline)
+    {
+        if (names.All(n => Process.GetProcessesByName(n).Length == 0))
+        {
+            return;
+        }
+
+        await Task.Delay(300);
+    }
+
+    Log.Warning("Timed out waiting for all Claude-related processes to exit after --disable-protection");
 }
 
 static async Task<int> RunRestoreBackupAsync(string snapshotPath)
