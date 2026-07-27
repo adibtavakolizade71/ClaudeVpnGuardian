@@ -1,0 +1,29 @@
+namespace ClaudeVpnGuardian.Tray.Services;
+
+public static class GuardianPaths
+{
+    public static string ProgramDataDir =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ClaudeVpnGuardian");
+
+    public static string LogsDir => Path.Combine(ProgramDataDir, "logs");
+
+    public static string TodaysLogFile => Path.Combine(LogsDir, $"guardian-{DateTime.Now:yyyyMMdd}.log");
+
+    public static string BackupsDir => Path.Combine(ProgramDataDir, "Backups");
+
+    public static string KnownClaudePathsFile => Path.Combine(ProgramDataDir, "known-process-paths.json");
+
+    public static string LastDiagnosticsFile => Path.Combine(ProgramDataDir, "last-diagnostics.json");
+
+    public static string? AppSettingsFile()
+    {
+        var installedPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClaudeVpnGuardian", "appsettings.json");
+        if (File.Exists(installedPath))
+        {
+            return installedPath;
+        }
+
+        var sideBySide = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+        return File.Exists(sideBySide) ? sideBySide : null;
+    }
+}

@@ -1,0 +1,302 @@
+# ClaudeVpnGuardian
+
+Fail-closed VPN kill switch for Claude Desktop / Claude Code, packaged as a .NET 8
+Windows Service.
+
+Guarantee: if the configured VPN adapter is not fully healthy, Claude (and any Node
+process it spawned) cannot run, DNS cannot resolve outside `127.0.0.1`, and no IPv4 or
+IPv6 traffic can leave the machine through WiFi/Ethernet/Tailscale/any other adapter -
+enforced by default-denying all outbound traffic at the firewall-profile level, not
+just by blocking Claude's own executable path. The VPN client itself and the VPN
+adapter's own traffic are always explicitly allowed, so the VPN can still redial and
+recover on its own. When the VPN becomes healthy again, everything is restored
+automatically.
+
+See **[ARCHITECTURE.md](ARCHITECTURE.md)** for how every subsystem works, and
+**[SECURITY.md](SECURITY.md)** for the threat model, known limitations, and recovery
+procedures - read that before relying on this in production.
+
+## Layout
+
+```
+src/ClaudeVpnGuardian/
+  Program.cs                     bootstrap: single-instance guard, Serilog, DI, host
+  VpnGuardianWorker.cs            event-driven orchestrator + safety watchdog (BackgroundService)
+  Options/                        strongly-typed appsettings.json sections
+  Models/                         health-check + backup DTOs
+  Services/
+    VpnDetectionService.cs        adapter matching + 8-point health check
+    PublicIpValidator.cs          multi-provider public-IP/country check, cached
+    DnsGuardService.cs            DNS backup / lockdown / restore
+    IPv6GuardService.cs           per-adapter IPv6 binding disable / restore
+    FirewallGuardService.cs       default-deny lockdown + VPN allow-list + app-block rules
+    ClaudeProcessGuardService.cs  process-tree tracking, kill / auto-restart
+    VpnClientDiscoveryService.cs  VPN client executable path discovery
+    StartupSelfTestService.cs     startup diagnostics (firewall/state-dir/event-log/config)
+    DiagnosticsService.cs         richer read-only diagnostic sweep (--diagnostics)
+    PanicResetService.cs          service-independent full restore (--panic-reset)
+    BackupBundleService.cs        timestamped snapshots (--restore-backup)
+  Interop/                        P/Invoke, adapter-pattern matcher, process/DNS-probe helpers,
+                                   VpnAdapterSelectionStore / StatusSnapshotStore (Tray IPC)
+src/ClaudeVpnGuardian.Tray/       WPF tray management console - see "Tray app" below
+tests/ClaudeVpnGuardian.Tests/    unit tests for the pure-logic pieces
+install.ps1 / uninstall.ps1
+ARCHITECTURE.md / SECURITY.md
+```
+
+## Tray app
+
+`ClaudeVpnGuardian.Tray.exe` is a management console, not a second copy of the
+protection logic - it contains no VPN detection, DNS/firewall/IPv6 lockdown, or
+process-termination code of its own. Everything it does is one of three things:
+
+1. **Read status the service already published** - `status.json` (written by the
+   service after every health evaluation) plus Windows's own service status - to drive
+   the tray icon (🟢 Protected / 🟡 Connecting / 🔴 Lockdown active / ⚫ Service
+   unavailable), its tooltip, and the Status window.
+2. **Launch `ClaudeVpnGuardian.exe` with a recovery/diagnostic flag** as a child
+   process - `--panic-reset` (Emergency Restore / Panic Reset), `--diagnostics` (Run
+   Diagnostics / Validate Selected Adapter), `--restore-backup <path>` (Backups
+   window). All of the actual logic for these lives in the guardian executable
+   (`PanicResetService`, `DiagnosticsService`, `BackupBundleService`), reusing the same
+   guard services the running Windows Service uses - the Tray only decides *when* to
+   invoke them and displays the result.
+3. **Plain process/service management** that makes no security decision - restarting
+   Claude (kill + relaunch from its own last-known path), restarting the
+   `ClaudeVpnGuardian` service (`sc.exe`, elevated via a UAC prompt).
+
+Right-click menu: Open Status, Open Logs, Restart Claude, Restart Service, Reapply
+Protection, Select VPN Adapter..., Run Diagnostics, Open Configuration, Backups...,
+Emergency Restore, Panic Reset, About, Exit.
+
+**VPN adapter selection** no longer requires hand-editing `Vpn:AdapterPatterns` in
+`appsettings.json`: "Select VPN Adapter..." enumerates every adapter (friendly name,
+description, type, status, manufacturer, MAC, index, GUID, IPv4/IPv6, gateway, DNS,
+driver), auto-detects likely VPN adapters against a built-in vendor keyword list
+(Fortinet, WireGuard, OpenVPN, Tailscale, Cisco AnyConnect, GlobalProtect, SonicWall,
+Palo Alto, AWS Client VPN, Azure VPN, SoftEther, NetMod), and persists a **structured,
+multi-identifier** selection (GUID, MAC, description, interface index, last-known
+alias) to `vpn-adapter.json` - `VpnDetectionService` resolves this in preference to the
+legacy pattern-matching, falling back through all five identifiers so a Windows rename
+never loses track of the adapter. "Validate Selected Adapter" runs the same
+`--diagnostics` sweep scoped to that adapter and shows green/red results for Adapter
+Found, Adapter Up, Gateway, DNS, Internet, Public IP, Firewall, Service, Permissions,
+Event Log, Configuration, and VPN Healthy.
+
+Built with WPF, not WinUI 3: WinUI 3's packaging model (MSIX or the Windows App SDK
+runtime) is incompatible with "single EXE, no installer dependency" - WPF was the
+explicitly-offered fallback for exactly this reason. `install.ps1` publishes the Tray
+app alongside the service and registers it to start at logon via a Startup-folder
+shortcut (not a registry Run key, so a user can remove it themselves by deleting the
+shortcut).
+
+## Quick start
+
+**Recommended - one-click installer**: download `ClaudeVpnGuardianSetup.exe` from the
+[Releases](../../releases) page (or build it yourself - see `installer/README.md`) and
+run it. No PowerShell required: it publishes the Release build, installs and starts
+the Windows Service (Automatic start, configured failure recovery), installs and
+launches the Tray app (registered to start at every logon), and creates Start Menu
+(and, optionally, Desktop) shortcuts for both the Tray app and the uninstaller.
+
+Then use the Tray icon's **"Select VPN Adapter..."** menu item to pick your VPN
+adapter graphically, and **"Open Configuration"** for VPN client executable names, DNS
+kill-switch addresses, public IP providers, watchdog interval, and log level -
+everything is selectable from the UI, no need to hand-edit `appsettings.json`.
+
+**Alternative - PowerShell scripts** (for development, or environments where running
+an installer .exe isn't an option):
+
+```powershell
+# From an elevated PowerShell prompt, repo root:
+.\install.ps1
+
+# The Tray app starts automatically (now, and at every future logon).
+Restart-Service ClaudeVpnGuardian   # after configuring via the Tray app
+
+# to remove (also restores DNS/IPv6/firewall to normal):
+.\uninstall.ps1
+```
+
+## Configuration (`appsettings.json`)
+
+```json
+{
+  "Vpn": {
+    "AdapterPatterns": ["Fortinet", "SSL VPN", "NetMod", "WireGuard"],
+    "VpnClientExecutables": ["FortiClient.exe", "FortiSSLVPNdaemon.exe", "FortiTray.exe", "NetMod.exe"]
+  },
+  "Claude": { "ProcessNames": ["Claude", "node"], "AutoRestart": true },
+  "Dns": { "KillSwitchDns": ["127.0.0.1"] }
+}
+```
+
+- `AdapterPatterns` entries are matched as regex first (case-insensitive), falling
+  back to a literal substring match if a pattern isn't valid regex - so both
+  `"Fortinet"` and `"^Fortinet SSL VPN.*Adapter( #\\d+)?$"` are valid, and a renamed
+  adapter (`Ethernet 2` -> `Ethernet 3`) still matches on its description.
+- `VpnClientExecutables` are resolved by inspecting running processes (never a
+  hardcoded path) and are **always** allowed through the lockdown, so the VPN client
+  can redial even while everything else is blocked - see `SECURITY.md` for why this
+  exception exists and why it's safe.
+
+See `src/ClaudeVpnGuardian/appsettings.json` for every other tunable (connectivity
+test hosts/timeouts, GeoIP/public-IP provider lists and cache TTL, blocked country
+codes, firewall rule prefix, backup file paths, restart delay, watchdog interval,
+etc). Config changes require `Restart-Service ClaudeVpnGuardian` to take effect.
+
+## Install / uninstall
+
+Two equivalent install paths - both end up at the same result (service + Tray app
+installed to `C:\Program Files\ClaudeVpnGuardian`, service set to Automatic start with
+configured failure recovery):
+
+- **`installer/ClaudeVpnGuardianSetup.exe`** (built via Inno Setup - see
+  `installer/README.md` to rebuild it from source) - a normal Windows installer/
+  uninstaller pair. Uninstall via **Settings > Apps**, or the Start Menu shortcut it
+  creates, which runs the same restore-to-normal logic as `uninstall.ps1` before
+  removing files.
+- **`install.ps1`** / **`uninstall.ps1`** - for development or scripted deployment.
+
+```powershell
+.\install.ps1               # publish + install everything
+.\uninstall.ps1              # removes the service, restores DNS/IPv6/firewall to normal
+.\uninstall.ps1 -Purge      # also deletes installed files/logs/state
+```
+
+`install.ps1` publishes the project (framework-dependent, win-x64), registers the
+`ClaudeVpnGuardian` service as plain **Automatic** start (not delayed - the kill
+switch must engage before user applications get a chance to run at logon), locks down
+the ProgramData state directory's ACLs to Administrators + SYSTEM, and configures
+failure recovery (restart on every failure, 30s delay each time, `failureflag=1` so
+recovery also applies to a non-zero-exit "clean" stop). This is exactly what the Inno
+Setup installer automates end-to-end, plus Start Menu/Desktop shortcuts.
+
+Stopping the service (`Stop-Service`) deliberately does **not** restore anything -
+see `SECURITY.md` for why. Use the uninstaller (either path) to actually restore
+connectivity, or the Tray app's Emergency Restore for a one-click fix without
+uninstalling anything.
+
+## Logs
+
+- File: `%ProgramData%\ClaudeVpnGuardian\logs\guardian-<date>.log` (rolls daily, 30 day
+  retention).
+- Windows Event Viewer: **Windows Logs > Application**, source `ClaudeVpnGuardian`
+  (falls back to file-only logging with a startup warning if the Event Log source
+  can't be created/queried, e.g. under a restrictive Group Policy - this does not
+  crash the service).
+- A self-test summary is logged once at every startup (`StartupSelfTestService`),
+  reporting firewall/state-directory/Event Log access and configuration sanity.
+
+## Automated tests
+
+`tests/ClaudeVpnGuardian.Tests` (xUnit, 23 tests) covers the logic that's
+meaningfully testable without live OS/network/firewall state: adapter-pattern
+matching (regex, literal fallback, case-insensitivity, renamed-adapter scenarios),
+PowerShell argument-escaping helpers, the health-result DTOs, and the safe-by-default
+configuration values (e.g. `IR` in the default blocked-country list, loopback as the
+default kill-switch DNS, `VpnClientExecutables` defaulting empty rather than assuming
+any vendor). Run with:
+
+```powershell
+dotnet test
+```
+
+Everything that depends on real DNS/firewall/IPv6/process state or elevation (which is
+most of what this service does) is covered by the manual checklist below instead - it
+cannot be meaningfully unit-tested without mocking away the exact OS behavior being
+verified.
+
+## Manual test checklist
+
+Run these from an elevated PowerShell prompt unless noted. `Get-Service
+ClaudeVpnGuardian` should show `Running` throughout except where noted.
+**Close or save any work in Claude Desktop before starting** - several of these
+scenarios terminate it by design.
+
+1. **Windows reboot** - reboot with the VPN disconnected. Confirm on logon that DNS
+   resolution outside loopback fails and Claude does not launch on its own; check the
+   log for the fail-closed lockdown message near service start.
+2. **VPN disconnected before login** - disconnect the VPN, then log off/on (or restart
+   the service). Confirm lockdown is already active by the time you can interact with
+   the desktop.
+3. **VPN disconnected while Claude is running** - with Claude open and the VPN
+   healthy, disconnect the VPN. Expect within ~2s (or within `WatchdogIntervalSeconds`
+   if the disconnect doesn't fire a network-change event): "VPN lost / unhealthy" in
+   the log, `DefaultOutboundAction=Block` on all firewall profiles
+   (`Get-NetFirewallProfile | Select Name,DefaultOutboundAction`), DNS on other
+   adapters flipped to `127.0.0.1`, and Claude/Node terminated
+   (`Get-Process Claude,node` empty).
+4. **VPN client can still redial while locked down** - with the VPN down and
+   lockdown engaged, confirm the VPN client process itself can still reach the
+   internet (check its own logs for a reconnect attempt, or that its executable has
+   an active outbound connection: `Get-NetTCPConnection | Where OwningProcess -eq
+   (Get-Process FortiClient).Id`). This is the specific failure mode this hardening
+   pass fixed - verify it explicitly, don't assume it.
+5. **VPN reconnect** - reconnect the VPN. Expect "VPN detected healthy", DNS and IPv6
+   restored to their original values, `DefaultOutboundAction` restored to its
+   pre-lockdown value on every profile, all `ClaudeVpnGuardian_*` firewall rules
+   removed, and Claude auto-relaunched if it was running when it got killed.
+6. **WiFi / Ethernet active without VPN** - connect only WiFi or only Ethernet, no
+   VPN. Confirm `nslookup` fails (DNS locked to loopback) and a plain outbound
+   connection from an unrelated app (e.g. `Test-NetConnection example.com -Port 443`)
+   fails (blocked by the firewall profile default).
+7. **DNS leak test** - with VPN down, run `nslookup anydomain.com` (should fail) and
+   `Resolve-DnsName anydomain.com` (should fail); a browser DNS-leak-test site should
+   show no working resolution outside loopback.
+8. **IPv6 leak test** - with VPN down, confirm
+   `Get-NetAdapterBinding -ComponentID ms_tcpip6` shows `Enabled: False` for every
+   non-VPN adapter, and an IPv6 leak-test site shows no IPv6 address. Reconnect the VPN
+   and confirm IPv6 is restored only on adapters where it was previously enabled.
+9. **Firewall rule creation/removal** - watch
+   `Get-NetFirewallRule -DisplayName 'ClaudeVpnGuardian_*'` and
+   `Get-NetFirewallProfile | Select Name,DefaultOutboundAction` across a disconnect
+   (profile defaults flip to Block, VPN client/adapter Allow rules and Claude/Node
+   App-block rules appear) and a reconnect (profile defaults restored, all rules
+   removed).
+10. **Service crash recovery** - `Stop-Process` the `ClaudeVpnGuardian.exe` process
+    directly (not `Stop-Service`, which is a clean stop). Confirm Windows Service
+    Control Manager restarts it per the configured failure actions
+    (`sc qfailure ClaudeVpnGuardian`) within ~30 seconds, and that the log shows the
+    crash-safe cleanup pass running before lockdown re-engages.
+11. **Duplicate instance rejected** - with the service running, try launching
+    `ClaudeVpnGuardian.exe` directly from an elevated prompt. Confirm it logs "Another
+    instance is already running" and exits immediately without altering any state.
+
+Useful commands while testing:
+
+```powershell
+Get-Service ClaudeVpnGuardian
+Get-Content "$env:ProgramData\ClaudeVpnGuardian\logs\guardian-$(Get-Date -Format yyyy-MM-dd).log" -Wait -Tail 50
+Get-NetFirewallRule | Where-Object DisplayName -like "ClaudeVpnGuardian_*"
+Get-NetFirewallProfile | Select-Object Name, DefaultOutboundAction
+Get-DnsClientServerAddress
+Get-NetAdapterBinding -ComponentID ms_tcpip6
+sc.exe qfailure ClaudeVpnGuardian
+```
+
+## A note on how this was tested
+
+Non-elevated smoke tests during development confirmed the service bootstraps, binds
+config, enumerates adapters, and reaches every guard service's code path without
+throwing - but a non-elevated context cannot exercise the actual privileged mutations
+(netsh DNS changes, `Disable-NetAdapterBinding`, `Set-NetFirewallProfile`,
+`New-NetFirewallRule`, the `HNetCfg.FwPolicy2` COM `Rules.Add`, and the WMI
+process-start watcher all require elevation and failed cleanly with access-denied
+errors when run non-elevated - which is expected and is not itself a bug).
+
+One real side effect worth knowing about, discovered during that testing: process
+termination does **not** require elevation for same-user processes, so a non-elevated
+test run with the default `ProcessNames: ["Claude", "node"]` config **will** close any
+currently-running Claude Desktop instance on the machine it's run on (Electron apps
+like Claude Desktop typically show up as a dozen-odd same-named processes - one main
+process plus renderer/GPU/utility children - all of which get terminated). Keep that
+in mind if you ever run the built executable directly outside of the Windows Service
+context - the single-instance guard prevents two copies running *together*, but does
+not prevent a standalone run from affecting real, currently-running Claude processes
+on whatever machine it's run on.
+
+The elevated install/start/stop/firewall/DNS-restore verification in the checklist
+above - including the VPN-client-never-blocked fix specifically - has not been run
+against a live VPN client on real hardware and should be done by an administrator,
+with the actual VPN client configured, before relying on this in production.

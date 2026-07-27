@@ -1,0 +1,84 @@
+# .NET build output
+[Bb]in/
+[Oo]bj/
+[Bb]uild/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+publish/
+PublishProfiles/*.user
+*.pdb
+*.dll.config
+
+# Visual Studio / Rider / VS Code
+.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.userprefs
+*.DotSettings.user
+
+# Test results
+[Tt]est[Rr]esult*/
+*.trx
+*.coverage
+*.coveragexml
+
+# NuGet
+*.nupkg
+*.snupkg
+**/packages/*
+!**/packages/build/
+.nuget/
+
+# Rider / ReSharper
+_ReSharper*/
+*.[Rr]e[Ss]harper
+
+# Inno Setup compiler output / publish staging
+installer/Output/
+installer/staging/
+*.exe
+!installer/**/*.iss
+
+# Windows / OS junk
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# Logs and runtime state produced by ClaudeVpnGuardian itself - never ship real
+# machine data (backups, known-process paths, status snapshots, diagnostics) with
+# the source. All of this lives under %ProgramData% in a real install, not the repo,
+# but is excluded defensively in case anything was ever generated locally under here.
+*.log
+logs/
+Backups/
+**/ClaudeVpnGuardian/logs/
+**/ClaudeVpnGuardian/Backups/
+dns-backup.json
+ipv6-backup.json
+firewall-backup.json
+vpn-adapter.json
+status.json
+known-process-paths.json
+known-vpn-client-paths.json
+last-diagnostics.json
+
+# Secrets / local overrides - this project has none by design, but guard against
+# accidental additions.
+*.pfx
+*.p12
+*.pem
+*.key
+*.snk
+appsettings.*.local.json
+appsettings.Development.json
+secrets.json
+.env
+.env.*

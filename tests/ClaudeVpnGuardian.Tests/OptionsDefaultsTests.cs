@@ -1,0 +1,52 @@
+using ClaudeVpnGuardian.Options;
+using Xunit;
+
+namespace ClaudeVpnGuardian.Tests;
+
+/// <summary>
+/// Pins the safe-by-default configuration values so a future edit cannot silently
+/// weaken the kill switch's out-of-the-box posture (e.g. removing Iran from the
+/// blocked-country default, or defaulting DNS to something other than loopback).
+/// </summary>
+public class OptionsDefaultsTests
+{
+    [Fact]
+    public void VpnOptions_DefaultsFailClosedFriendly()
+    {
+        var options = new VpnOptions();
+
+        Assert.Contains("IR", options.BlockedCountryCodes);
+        Assert.True(options.GeoIpProviders.Count > 1, "Should have more than one GeoIP provider so a single outage doesn't block health checks");
+        Assert.True(options.PublicIpProviders.Count > 1);
+        Assert.True(options.WatchdogIntervalSeconds > 0);
+    }
+
+    [Fact]
+    public void DnsGuardOptions_DefaultKillSwitchIsLoopback()
+    {
+        var options = new DnsGuardOptions();
+
+        Assert.Single(options.KillSwitchDns);
+        Assert.Equal("127.0.0.1", options.KillSwitchDns[0]);
+    }
+
+    [Fact]
+    public void ClaudeOptions_DefaultAutoRestartEnabled()
+    {
+        var options = new ClaudeOptions();
+
+        Assert.True(options.AutoRestart);
+        Assert.Contains("Claude", options.ProcessNames);
+    }
+
+    [Fact]
+    public void VpnOptions_VpnClientExecutables_DefaultsEmpty()
+    {
+        // No vendor should be assumed out of the box - appsettings.json ships an
+        // example (Fortinet), but the code default must not silently bake in any
+        // particular VPN vendor's executable names.
+        var options = new VpnOptions();
+
+        Assert.Empty(options.VpnClientExecutables);
+    }
+}
