@@ -37,7 +37,7 @@ public sealed class AdapterSelectorWindow : Window
         _vpnOnlyFilter.Unchecked += (_, _) => ApplyFilter();
         filterBar.Children.Add(_vpnOnlyFilter);
         var refreshButton = new Button { Content = "Refresh" };
-        refreshButton.Click += (_, _) => LoadAdapters();
+        refreshButton.Click += async (_, _) => await LoadAdaptersAsync();
         filterBar.Children.Add(refreshButton);
         DockPanel.SetDock(filterBar, Dock.Top);
         root.Children.Add(filterBar);
@@ -60,7 +60,7 @@ public sealed class AdapterSelectorWindow : Window
 
         Content = root;
 
-        LoadAdapters();
+        _ = LoadAdaptersAsync();
     }
 
     private void BuildColumns()
@@ -85,10 +85,39 @@ public sealed class AdapterSelectorWindow : Window
         Col("VPN Hint", nameof(AdapterInfo.MatchedVendorHint), 100);
     }
 
-    private void LoadAdapters()
+    private async Task LoadAdaptersAsync()
     {
-        _allAdapters = AdapterEnumerationService.EnumerateAll();
+        _statusText.Text = "Loading adapters...";
+        _grid.ItemsSource = null;
+
+        List<AdapterInfo> adapters;
+        try
+        {
+            // Off the UI thread and time-bounded: a slow/hung WMI call (see
+            // AdapterEnumerationService) must never freeze this window or leave it
+            // looking like "no adapters" when enumeration is simply still running.
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            adapters = await Task.Run(() => AdapterEnumerationService.EnumerateAll(), cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            _statusText.Text = "Timed out enumerating network adapters (WMI may be slow or unresponsive). Click Refresh to try again.";
+            return;
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = $"Failed to enumerate network adapters: {ex.Message}";
+            return;
+        }
+
+        _allAdapters = adapters;
         ApplyFilter();
+
+        if (_allAdapters.Count == 0)
+        {
+            _statusText.Text = "No network adapters were found on this system.";
+            return;
+        }
 
         var existing = VpnAdapterSelectionStore.Load();
         AdapterInfo? preSelect = null;
@@ -111,7 +140,7 @@ public sealed class AdapterSelectorWindow : Window
         }
         else
         {
-            _statusText.Text = "No VPN adapter could be auto-detected. Select one manually below.";
+            _statusText.Text = $"{_allAdapters.Count} adapter(s) found. No VPN adapter could be auto-detected - select one manually below.";
         }
     }
 

@@ -90,7 +90,14 @@ public static class AdapterEnumerationService
         var result = new Dictionary<string, (string, string)>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            using var searcher = new ManagementObjectSearcher("SELECT MACAddress, Manufacturer, Name FROM Win32_NetworkAdapter WHERE MACAddress IS NOT NULL");
+            // Bound how long WMI is allowed to take - without this, a slow/hung WMI
+            // service can block the entire adapter list from ever appearing (looks
+            // like "no adapters shown" from the UI, when it's actually just stuck
+            // waiting on this call). Everything below already degrades to "Unknown"
+            // manufacturer/driver on failure; a timeout is just another failure mode.
+            using var searcher = new ManagementObjectSearcher(
+                "SELECT MACAddress, Manufacturer, Name FROM Win32_NetworkAdapter WHERE MACAddress IS NOT NULL");
+            searcher.Options.Timeout = TimeSpan.FromSeconds(5);
             using var collection = searcher.Get();
             foreach (ManagementBaseObject obj in collection)
             {

@@ -70,11 +70,32 @@ public sealed class FirewallGuardService : IFirewallGuardService
         _backupFilePath = Path.Combine(stateDir, "firewall-backup.json");
     }
 
-    private string VpnClientAllowRulePrefix => $"{_options.RuleNamePrefix}_AllowVpnClient|";
+    // NOTE: no '|' (or any other non-alphanumeric separator) in these prefixes/names -
+    // Windows Firewall rejects '|' in a rule Name/DisplayName outright ("The name
+    // contains invalid characters, or is an invalid length" from PowerShell, "Value
+    // does not fall within the expected range" from the COM API for the exact same
+    // reason) - discovered when every VPN-client-allow and Claude/Node app-block rule
+    // silently failed to create because their names embedded a full file path using
+    // '|' as the separator. Paths are now sanitized via SanitizeForRuleName before
+    // being embedded - see its remarks.
+    private string VpnClientAllowRulePrefix => $"{_options.RuleNamePrefix}_AllowVpnClient_";
 
     private string VpnAdapterAllowRuleName => $"{_options.RuleNamePrefix}_AllowVpnAdapter";
 
-    private string ApplicationRulePrefix => $"{_options.RuleNamePrefix}_App|";
+    private string ApplicationRulePrefix => $"{_options.RuleNamePrefix}_App_";
+
+    /// <summary>
+    /// Rule names/display names only need to be unique and prefix-matchable for
+    /// reconciliation - nothing ever parses a path back out of one (application
+    /// paths are read back from the rule's own ApplicationName/Program property
+    /// instead), so any character outside a safe, Firewall-accepted set can simply be
+    /// replaced rather than preserved.
+    /// </summary>
+    internal static string SanitizeForRuleName(string value)
+    {
+        var chars = value.Select(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '_').ToArray();
+        return new string(chars);
+    }
 
     public async Task ApplyLockdownAsync(NetworkInterface? vpnAdapter, IReadOnlyCollection<string> vpnClientExecutablePaths, CancellationToken cancellationToken)
     {
@@ -175,7 +196,7 @@ public sealed class FirewallGuardService : IFirewallGuardService
 
         foreach (var path in desired)
         {
-            var ruleName = $"{VpnClientAllowRulePrefix}{path}";
+            var ruleName = $"{VpnClientAllowRulePrefix}{SanitizeForRuleName(path)}";
             scriptParts.Add(
                 $"New-NetFirewallRule -DisplayName '{ProcessRunner.PowerShellSingleQuoteEscape(ruleName)}' " +
                 $"-Direction Outbound -Action Allow -Program '{ProcessRunner.PowerShellSingleQuoteEscape(path)}' -Profile Any -Enabled True | Out-Null");
@@ -465,7 +486,7 @@ public sealed class FirewallGuardService : IFirewallGuardService
         try
         {
             dynamic rule = ruleObj;
-            rule.Name = $"{ApplicationRulePrefix}{applicationPath}";
+            rule.Name = $"{ApplicationRulePrefix}{SanitizeForRuleName(applicationPath)}";
             rule.Description = "Created by ClaudeVpnGuardian - blocks non-VPN egress while the VPN kill switch is engaged.";
             rule.ApplicationName = applicationPath;
             rule.Protocol = NET_FW_IP_PROTOCOL_ANY;

@@ -122,6 +122,19 @@ public sealed class PublicIpValidator : IPublicIpValidator
                 using var response = await client.GetAsync(providerUrl, cts.Token);
                 if (!response.IsSuccessStatusCode)
                 {
+                    // Rate-limited (429) or blocked (403) responses will not be fixed
+                    // by an immediate retry against the SAME provider - move on to the
+                    // next configured provider right away instead of burning the
+                    // retry (and the health check's time budget) on a provider that
+                    // just told us to back off. This was observed in practice: a free
+                    // GeoIP provider rate-limiting a deployment caused every health
+                    // check to fail closed even though the VPN tunnel itself was fine.
+                    if (response.StatusCode is System.Net.HttpStatusCode.TooManyRequests or System.Net.HttpStatusCode.Forbidden)
+                    {
+                        _logger.LogDebug("GeoIP provider {Provider} returned {Status} - trying the next provider instead of retrying", providerUrl, (int)response.StatusCode);
+                        return null;
+                    }
+
                     throw new HttpRequestException($"{providerUrl} returned {(int)response.StatusCode}");
                 }
 

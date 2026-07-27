@@ -31,11 +31,18 @@ public sealed class VpnOptions
 
     /// <summary>
     /// Country-lookup providers tried in order (each must return a JSON body containing
-    /// one of "country_code" / "countryCode" / "country"). A provider timing out or
-    /// erroring falls through to the next one; only if ALL fail do we fail closed.
+    /// one of "country_code" / "countryCode" / "country"). A provider timing out,
+    /// erroring, or rate-limiting (429/403 skip straight to the next provider, no
+    /// local retry) falls through to the next one; only if ALL fail do we fail closed.
+    /// ipwho.is is listed first: it's HTTPS-only and has no published rate limit for
+    /// reasonable use, unlike ipapi.co (free tier now frequently returns 403/429) and
+    /// ip-api.com (HTTP-only on its free tier, which some networks block/filter -
+    /// this combination was observed in practice to fail closed indefinitely even
+    /// with a fully healthy VPN tunnel, because ALL configured providers failed).
     /// </summary>
     public List<string> GeoIpProviders { get; set; } = new()
     {
+        "https://ipwho.is/",
         "https://ipapi.co/json/",
         "http://ip-api.com/json/?fields=status,countryCode,query"
     };
@@ -47,7 +54,7 @@ public sealed class VpnOptions
     /// lookup is required. Keeps the watchdog's 10s tick from hammering external
     /// GeoIP providers while still catching a genuine VPN exit-IP change reasonably fast.
     /// </summary>
-    public int GeoIpCacheSeconds { get; set; } = 30;
+    public int GeoIpCacheSeconds { get; set; } = 60;
 
     /// <summary>
     /// Plain "what is my IP" providers used only to cross-check the current public

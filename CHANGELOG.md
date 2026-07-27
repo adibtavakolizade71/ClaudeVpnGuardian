@@ -5,6 +5,42 @@ All notable changes to this project are documented in this file.
 The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-07-27
+
+Bug-fix follow-up, found from real-world logs shortly after the 1.0.0 install.
+
+### Fixed
+
+- **Firewall rules silently failing to create.** Every VPN-client allow rule and
+  Claude/Node application-block rule embedded its full executable path directly into
+  the Windows Firewall rule Name/DisplayName, separated by `|`. Windows Firewall
+  rejects `|` in rule names ("The name contains invalid characters, or is an invalid
+  length" from PowerShell; the equivalent COM `ArgumentException` from the
+  application-block path) - so those rules never actually got created, on every single
+  reconcile cycle, while flooding the log with the same error every ~10-40 seconds.
+  Paths are now sanitized (`FirewallGuardService.SanitizeForRuleName`) before being
+  embedded in a rule name; nothing ever parses a path back out of a name, so this is a
+  pure bug fix with no behavior change beyond "the rule now actually gets created."
+- **VPN reported unhealthy indefinitely even with a fully working tunnel**, keeping
+  Claude permanently blocked. The public-IP/country check's only configured providers
+  (`ipapi.co`, `ip-api.com`) were failing on every attempt in a real deployment -
+  `ipapi.co` returning 403/429 (rate-limited) and `ip-api.com` (HTTP-only on its free
+  tier) timing out with no response - and "every GeoIP provider unreachable" correctly
+  fails closed by design, but that meant a transient/environmental third-party API
+  problem was indistinguishable from an actual blocked-country VPN exit. Added
+  `ipwho.is` (HTTPS, no published rate limit for reasonable use) as the first-tried
+  provider, increased the result cache from 30s to 60s to reduce call pressure, and
+  stopped retrying a provider that returns 429/403 (that retry was wasted time - move
+  to the next provider immediately instead).
+- Added `cowork-svc` to the default tracked child-process list alongside `node`, so
+  Claude Code's coworking/session helper process gets the same kill/auto-restart
+  protection as any other Claude-spawned child process.
+- The Tray app's adapter selector could appear to show no adapters (or hang
+  indefinitely) if the WMI query used to enrich manufacturer/driver info was slow or
+  unresponsive, with no timeout and no error surfaced to the user. Enumeration now runs
+  off the UI thread with a bounded timeout (WMI query: 5s; overall: 15s) and reports a
+  clear error/timeout message instead of leaving a blank list.
+
 ## [1.0.0] - 2026-07-27
 
 Initial public release.
