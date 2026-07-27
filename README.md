@@ -68,8 +68,42 @@ process-termination code of its own. Everything it does is one of three things:
 
 Right-click menu: Open Status, Open Logs, Restart Claude, Restart Service, Reapply
 Protection, Close Claude & Disable Protection, Enable Protection & Launch Claude,
-Select VPN Adapter..., Run Diagnostics, Open Configuration, Backups..., Emergency
-Restore, Panic Reset, About, Exit.
+Select VPN Adapter..., Run Diagnostics, Open Configuration, Claude Security Policy...,
+Backups..., Emergency Restore, Panic Reset, About, Exit.
+
+### Claude Security Policy
+
+Every VPN health check (adapter up, tunnel reachable, default route through the VPN,
+DNS, IPv6 leak, public IP/country, GeoIP-provider availability, public-IP stability)
+is always measured and logged - that is HEALTH INFORMATION, and it is never removed.
+Whether a given failure actually **blocks Claude** is a separate, user-configurable
+decision made by a named **profile** (`%ProgramData%\ClaudeVpnGuardian\security-policy.json`,
+edited via "Claude Security Policy..." in the Tray menu):
+
+| Rule (Tray checkbox)                                  | Profile field                     | Default |
+|--------------------------------------------------------|------------------------------------|---------|
+| Block Claude if VPN adapter is disconnected             | `RequireVpnAdapter`                | On      |
+| Block Claude if VPN tunnel is unavailable                | `RequireVpnTunnel`                  | On      |
+| Block Claude if VPN route is missing                    | `RequireVpnRoute`                   | On      |
+| Block Claude if Claude traffic is not going through VPN  | `RequireClaudeTrafficThroughVpn`    | On      |
+| Block Claude if DNS leak is detected                     | `RequireDnsProtection`               | On      |
+| Block Claude if IPv6 leak is detected                    | `RequireIPv6Protection`              | On      |
+| Block Claude if public IP country is Iran                | `BlockOnIranGeoIp`                   | On      |
+| Block Claude if public IP changes                        | `BlockOnPublicIpChange`              | Off     |
+| Block Claude if GeoIP validation fails                   | `BlockOnGeoIpFailure`                | On      |
+
+The built-in **Default** profile matches the security level ClaudeVpnGuardian
+enforced before this policy system existed - nothing gets less strict by upgrading.
+Two example profiles ship alongside it: **Company VPN** (split-tunnel-friendly -
+only Claude's own traffic needs to go through the VPN, so the public-IP/country
+checks are disabled since a split-tunnel machine's public IP legitimately still
+shows the local ISP/country) and **Personal VPN** (full-tunnel, enforces the
+country check too). Duplicate, edit, or delete profiles from the Tray window; the
+active profile is re-read on every health evaluation, so switching takes effect
+within a few seconds - no service restart needed.
+
+A disabled rule's failure is still logged (so you can see it in the service log) but
+never contributes to the blocking decision or to the Tray's reported failure reasons.
 
 ### Disable Protection & Close Claude / Enable Protection & Launch Claude
 

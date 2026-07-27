@@ -203,6 +203,7 @@ public partial class App : System.Windows.Application
         menu.Items.Add("Select VPN Adapter...", null, (_, _) => SafeInvoke("Select VPN Adapter", () => OpenWindow("AdapterSelectorWindow", () => new AdapterSelectorWindow())));
         menu.Items.Add("Run Diagnostics", null, (_, _) => SafeInvoke("Run Diagnostics", () => OpenWindow("DiagnosticsWindow", () => new DiagnosticsWindow())));
         menu.Items.Add("Open Configuration", null, (_, _) => SafeInvoke("Open Configuration", () => OpenWindow("ConfigWindow", () => new ConfigWindow())));
+        menu.Items.Add("Claude Security Policy...", null, (_, _) => SafeInvoke("Claude Security Policy", () => OpenWindow("PolicyWindow", () => new PolicyWindow())));
         menu.Items.Add("Backups...", null, (_, _) => SafeInvoke("Backups", () => OpenWindow("BackupsWindow", () => new BackupsWindow())));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Emergency Restore", null, async (_, _) => await SafeInvokeAsync("Emergency Restore", DoEmergencyRestoreAsync));

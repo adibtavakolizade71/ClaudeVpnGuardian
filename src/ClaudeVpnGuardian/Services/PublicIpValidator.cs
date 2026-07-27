@@ -67,14 +67,17 @@ public sealed class PublicIpValidator : IPublicIpValidator
             var attempt = await TryGeoProviderAsync(client, provider, cancellationToken);
             if (attempt is not null)
             {
-                NoteExitIpChange(attempt.Value.PublicIp);
-                return EvaluateCountry(attempt.Value.PublicIp, attempt.Value.CountryCode);
+                var changed = NoteExitIpChange(attempt.Value.PublicIp);
+                return EvaluateCountry(attempt.Value.PublicIp, attempt.Value.CountryCode, changed);
             }
         }
 
         // Every country-aware provider failed. Still try to learn the raw exit IP purely
         // for observability/exit-IP-change detection - we cannot evaluate the country
-        // requirement without it, so this path always fails closed.
+        // requirement without it, so this path always fails closed UNLESS the user has
+        // disabled the "block on GeoIP failure" policy rule (see
+        // VpnDetectionService.EvaluatePolicy) - that decision belongs to the policy
+        // engine, not here; this method just reports what happened.
         string? rawIp = null;
         foreach (var provider in _options.PublicIpProviders)
         {
@@ -85,9 +88,11 @@ public sealed class PublicIpValidator : IPublicIpValidator
             }
         }
 
-        NoteExitIpChange(rawIp);
+        var rawIpChanged = NoteExitIpChange(rawIp);
         _logger.LogWarning("All GeoIP providers failed to return a country code (raw exit IP: {Ip}) - failing closed", rawIp ?? "unknown");
-        return new PublicIpCheckResult(false, rawIp, null, "All public-IP/GeoIP providers were unreachable; failing closed");
+        return new PublicIpCheckResult(
+            false, rawIp, null, "All public-IP/GeoIP providers were unreachable; failing closed",
+            CountryBlocked: false, ProvidersUnreachable: true, IpChanged: rawIpChanged);
     }
 
     /// <summary>
@@ -128,28 +133,33 @@ public sealed class PublicIpValidator : IPublicIpValidator
         return new HttpClient(handler, disposeHandler: true);
     }
 
-    private PublicIpCheckResult EvaluateCountry(string? ip, string countryCode)
+    private PublicIpCheckResult EvaluateCountry(string? ip, string countryCode, bool ipChanged)
     {
         if (_options.BlockedCountryCodes.Any(c => string.Equals(c, countryCode, StringComparison.OrdinalIgnoreCase)))
         {
-            return new PublicIpCheckResult(false, ip, countryCode, $"Public egress IP resolves to blocked country '{countryCode}'");
+            return new PublicIpCheckResult(
+                false, ip, countryCode, $"Public egress IP resolves to blocked country '{countryCode}'",
+                CountryBlocked: true, ProvidersUnreachable: false, IpChanged: ipChanged);
         }
 
-        return new PublicIpCheckResult(true, ip, countryCode, null);
+        return new PublicIpCheckResult(true, ip, countryCode, null, IpChanged: ipChanged);
     }
 
-    private void NoteExitIpChange(string? ip)
+    private bool NoteExitIpChange(string? ip)
     {
         if (string.IsNullOrEmpty(ip))
         {
-            return;
+            return false;
         }
 
         var previous = Interlocked.Exchange(ref _lastKnownPublicIp, ip);
-        if (previous is not null && !string.Equals(previous, ip, StringComparison.Ordinal))
+        var changed = previous is not null && !string.Equals(previous, ip, StringComparison.Ordinal);
+        if (changed)
         {
             _logger.LogWarning("Public egress IP changed from {Previous} to {Current}", previous, ip);
         }
+
+        return changed;
     }
 
     private async Task<(string? PublicIp, string CountryCode)?> TryGeoProviderAsync(HttpClient client, string providerUrl, CancellationToken cancellationToken)

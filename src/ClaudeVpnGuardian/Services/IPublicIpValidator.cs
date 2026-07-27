@@ -2,7 +2,22 @@ using System.Net;
 
 namespace ClaudeVpnGuardian.Services;
 
-public sealed record PublicIpCheckResult(bool Ok, string? PublicIp, string? CountryCode, string? Reason);
+/// <summary>
+/// <paramref name="Ok"/> is the pre-policy-system verdict (kept for the "All GeoIP
+/// providers failing closed" behavior existing callers still rely on). The policy
+/// engine (VpnDetectionService.EvaluatePolicy) instead inspects
+/// <paramref name="CountryBlocked"/> and <paramref name="ProvidersUnreachable"/>
+/// individually so "public IP is in a blocked country" and "GeoIP providers are
+/// unreachable" can be enabled/disabled as separate rules.
+/// </summary>
+public sealed record PublicIpCheckResult(
+    bool Ok,
+    string? PublicIp,
+    string? CountryCode,
+    string? Reason,
+    bool CountryBlocked = false,
+    bool ProvidersUnreachable = false,
+    bool IpChanged = false);
 
 public interface IPublicIpValidator
 {
