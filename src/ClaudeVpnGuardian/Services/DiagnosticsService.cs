@@ -61,9 +61,12 @@ public sealed class DiagnosticsService : IDiagnosticsService
             checks.Add(CheckGateway(adapter));
         }
 
+        var vpnLocalIp = adapter?.GetIPProperties().UnicastAddresses
+            .FirstOrDefault(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)?.Address;
+
         checks.Add(await CheckDnsAsync(adapter, cancellationToken));
-        checks.Add(await CheckInternetAsync(cancellationToken));
-        checks.Add(await CheckPublicIpAsync(cancellationToken));
+        checks.Add(await CheckInternetAsync(vpnLocalIp, cancellationToken));
+        checks.Add(await CheckPublicIpAsync(vpnLocalIp, cancellationToken));
         checks.Add(await CheckVpnHealthAsync(cancellationToken));
 
         var report = new DiagnosticsReport
@@ -229,13 +232,20 @@ public sealed class DiagnosticsService : IDiagnosticsService
         return new DiagnosticCheck("DNS", false, $"Could not resolve '{_vpnOptions.DnsTestQueryName}' via any configured DNS server ({string.Join(", ", dnsServers)})");
     }
 
-    private async Task<DiagnosticCheck> CheckInternetAsync(CancellationToken cancellationToken)
+    private async Task<DiagnosticCheck> CheckInternetAsync(System.Net.IPAddress? sourceAddress, CancellationToken cancellationToken)
     {
         foreach (var host in _vpnOptions.ConnectivityTestHosts)
         {
             try
             {
-                using var client = new System.Net.Sockets.TcpClient();
+                // Bound to the VPN adapter's own address (when known) so this reports
+                // the same thing the real health check measures - see
+                // VpnDetectionService.HasInternetConnectivityAsync for why an unbound
+                // probe can silently take a different, non-VPN route on a multi-adapter
+                // machine.
+                using var client = sourceAddress is not null
+                    ? new System.Net.Sockets.TcpClient(new System.Net.IPEndPoint(sourceAddress, 0))
+                    : new System.Net.Sockets.TcpClient();
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(_vpnOptions.ConnectivityTestTimeoutMs);
 
@@ -254,9 +264,9 @@ public sealed class DiagnosticsService : IDiagnosticsService
         return new DiagnosticCheck("Internet", false, $"Could not connect to any of: {string.Join(", ", _vpnOptions.ConnectivityTestHosts)}");
     }
 
-    private async Task<DiagnosticCheck> CheckPublicIpAsync(CancellationToken cancellationToken)
+    private async Task<DiagnosticCheck> CheckPublicIpAsync(System.Net.IPAddress? sourceAddress, CancellationToken cancellationToken)
     {
-        var result = await _publicIpValidator.CheckAsync(cancellationToken);
+        var result = await _publicIpValidator.CheckAsync(sourceAddress, cancellationToken);
         var detail = $"IP: {result.PublicIp ?? "unknown"}, Country: {result.CountryCode ?? "unknown"}" +
                      (result.Reason is not null ? $" - {result.Reason}" : string.Empty);
         return new DiagnosticCheck("Public IP", result.Ok, detail);

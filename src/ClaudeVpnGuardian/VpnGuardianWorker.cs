@@ -293,7 +293,12 @@ public sealed class VpnGuardianWorker : BackgroundService
     {
         try
         {
-            var publicIpCached = await _publicIpValidator.CheckAsync(cancellationToken);
+            // Reuses whatever the just-completed CheckHealthAsync call in this same
+            // evaluation cycle already resolved (same adapter IP -> same cache key), so
+            // this is normally a cache hit and does not re-query providers.
+            var vpnLocalIp = result.Adapter?.GetIPProperties().UnicastAddresses
+                .FirstOrDefault(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)?.Address;
+            var publicIpCached = await _publicIpValidator.CheckAsync(vpnLocalIp, cancellationToken);
 
             bool claudeRunning;
             try

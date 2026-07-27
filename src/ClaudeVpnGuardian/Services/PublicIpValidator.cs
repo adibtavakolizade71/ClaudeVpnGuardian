@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text.Json;
 using ClaudeVpnGuardian.Options;
 using Microsoft.Extensions.Logging;
@@ -23,6 +24,7 @@ public sealed class PublicIpValidator : IPublicIpValidator
     private readonly object _cacheLock = new();
     private PublicIpCheckResult? _cached;
     private DateTime _cachedAtUtc;
+    private IPAddress? _cachedSourceAddress;
     private string? _lastKnownPublicIp;
 
     public PublicIpValidator(IOptionsMonitor<VpnOptions> options, IHttpClientFactory httpClientFactory, ILogger<PublicIpValidator> logger)
@@ -32,30 +34,33 @@ public sealed class PublicIpValidator : IPublicIpValidator
         _logger = logger;
     }
 
-    public async Task<PublicIpCheckResult> CheckAsync(CancellationToken cancellationToken)
+    public async Task<PublicIpCheckResult> CheckAsync(IPAddress? sourceAddress, CancellationToken cancellationToken)
     {
         lock (_cacheLock)
         {
-            if (_cached is not null && DateTime.UtcNow - _cachedAtUtc < TimeSpan.FromSeconds(Math.Max(0, _options.GeoIpCacheSeconds)))
+            if (_cached is not null &&
+                Equals(_cachedSourceAddress, sourceAddress) &&
+                DateTime.UtcNow - _cachedAtUtc < TimeSpan.FromSeconds(Math.Max(0, _options.GeoIpCacheSeconds)))
             {
                 return _cached;
             }
         }
 
-        var result = await CheckUncachedAsync(cancellationToken);
+        var result = await CheckUncachedAsync(sourceAddress, cancellationToken);
 
         lock (_cacheLock)
         {
             _cached = result;
             _cachedAtUtc = DateTime.UtcNow;
+            _cachedSourceAddress = sourceAddress;
         }
 
         return result;
     }
 
-    private async Task<PublicIpCheckResult> CheckUncachedAsync(CancellationToken cancellationToken)
+    private async Task<PublicIpCheckResult> CheckUncachedAsync(IPAddress? sourceAddress, CancellationToken cancellationToken)
     {
-        var client = _httpClientFactory.CreateClient(nameof(PublicIpValidator));
+        using var client = CreateClient(sourceAddress);
 
         foreach (var provider in _options.GeoIpProviders)
         {
@@ -83,6 +88,44 @@ public sealed class PublicIpValidator : IPublicIpValidator
         NoteExitIpChange(rawIp);
         _logger.LogWarning("All GeoIP providers failed to return a country code (raw exit IP: {Ip}) - failing closed", rawIp ?? "unknown");
         return new PublicIpCheckResult(false, rawIp, null, "All public-IP/GeoIP providers were unreachable; failing closed");
+    }
+
+    /// <summary>
+    /// When <paramref name="sourceAddress"/> is provided, every connection this
+    /// HttpClient makes is socket-bound to that local address first, forcing it to
+    /// egress via the VPN adapter that owns it - see the reasoning on
+    /// <see cref="IPublicIpValidator.CheckAsync"/>. A bound client is created fresh
+    /// per check (calls are infrequent thanks to the cache above) rather than reused
+    /// from the factory, since the bind target can change across evaluations if the
+    /// VPN adapter's address changes.
+    /// </summary>
+    private HttpClient CreateClient(IPAddress? sourceAddress)
+    {
+        if (sourceAddress is null)
+        {
+            return _httpClientFactory.CreateClient(nameof(PublicIpValidator));
+        }
+
+        var handler = new SocketsHttpHandler
+        {
+            ConnectCallback = async (context, ct) =>
+            {
+                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+                try
+                {
+                    socket.Bind(new IPEndPoint(sourceAddress, 0));
+                    await socket.ConnectAsync(context.DnsEndPoint, ct);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            }
+        };
+
+        return new HttpClient(handler, disposeHandler: true);
     }
 
     private PublicIpCheckResult EvaluateCountry(string? ip, string countryCode)
