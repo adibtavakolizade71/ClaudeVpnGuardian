@@ -2,6 +2,7 @@ using System.ServiceProcess;
 using ClaudeVpnGuardian.Interop;
 using ClaudeVpnGuardian.Models;
 using ClaudeVpnGuardian.Tray.Models;
+using Serilog;
 
 namespace ClaudeVpnGuardian.Tray.Services;
 
@@ -18,29 +19,53 @@ public static class StatusPoller
 
     public static PolledStatus Poll()
     {
-        var serviceStatus = ServiceControlHelper.GetStatus();
+        ServiceControllerStatus? serviceStatus;
+        try
+        {
+            serviceStatus = ServiceControlHelper.GetStatus();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Poll: ServiceControlHelper.GetStatus() threw unexpectedly");
+            return new PolledStatus(TrayState.ServiceUnavailable, null, null);
+        }
 
         if (serviceStatus is null || serviceStatus != ServiceControllerStatus.Running)
         {
+            Log.Debug("Poll: service status is {Status} - reporting ServiceUnavailable", serviceStatus?.ToString() ?? "(not installed)");
             return new PolledStatus(TrayState.ServiceUnavailable, null, serviceStatus);
         }
 
-        var snapshot = StatusSnapshotStore.Load();
+        StatusSnapshot? snapshot;
+        try
+        {
+            snapshot = StatusSnapshotStore.Load();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Poll: StatusSnapshotStore.Load() threw unexpectedly - treating as unavailable");
+            return new PolledStatus(TrayState.ServiceUnavailable, null, serviceStatus);
+        }
+
         if (snapshot is null)
         {
             // Service is running but has not completed its first evaluation yet
             // (e.g. just started) - transient, not a failure.
+            Log.Debug("Poll: service is running but no status snapshot yet - reporting Connecting");
             return new PolledStatus(TrayState.Connecting, null, serviceStatus);
         }
 
-        if (DateTime.UtcNow - snapshot.LastCheckUtc > StaleThreshold)
+        var age = DateTime.UtcNow - snapshot.LastCheckUtc;
+        if (age > StaleThreshold)
         {
             // Service process is running per Windows, but has stopped reporting -
             // treat as unavailable/unknown rather than assuming either healthy or locked down.
+            Log.Warning("Poll: status snapshot is stale ({AgeSeconds}s old, threshold {ThresholdSeconds}s) - service running but not updating status.json", age.TotalSeconds, StaleThreshold.TotalSeconds);
             return new PolledStatus(TrayState.ServiceUnavailable, snapshot, serviceStatus);
         }
 
         var state = snapshot.VpnHealthy ? TrayState.Protected : TrayState.LockdownActive;
+        Log.Debug("Poll: snapshot age {AgeSeconds}s, VpnHealthy={VpnHealthy} -> {State}", age.TotalSeconds, snapshot.VpnHealthy, state);
         return new PolledStatus(state, snapshot, serviceStatus);
     }
 }

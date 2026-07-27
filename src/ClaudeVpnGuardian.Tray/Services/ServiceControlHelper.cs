@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.ServiceProcess;
+using Serilog;
 
 namespace ClaudeVpnGuardian.Tray.Services;
 
@@ -21,8 +22,9 @@ public static class ServiceControlHelper
             using var controller = new ServiceController(ServiceName);
             return controller.Status;
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Debug(ex, "GetStatus: service not installed or inaccessible");
             return null; // not installed, or inaccessible
         }
     }
@@ -35,8 +37,9 @@ public static class ServiceControlHelper
             _ = controller.Status;
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Debug(ex, "IsInstalled check failed");
             return false;
         }
     }
@@ -68,11 +71,14 @@ public static class ServiceControlHelper
             WindowStyle = ProcessWindowStyle.Hidden
         };
 
+        Log.Information("Launching elevated sc.exe sequence: {Verbs}", string.Join(",", scVerbs));
+
         try
         {
             using var process = Process.Start(psi);
             if (process is null)
             {
+                Log.Error("Process.Start returned null for elevated sc.exe sequence: {Verbs}", string.Join(",", scVerbs));
                 return false;
             }
 
@@ -83,14 +89,18 @@ public static class ServiceControlHelper
             }
             catch (OperationCanceledException)
             {
+                Log.Error("Elevated sc.exe sequence timed out after 30s: {Verbs}", string.Join(",", scVerbs));
                 return false;
             }
 
+            Log.Information("Elevated sc.exe sequence {Verbs} exited with code {ExitCode}", string.Join(",", scVerbs), process.ExitCode);
             return process.ExitCode == 0;
         }
-        catch (System.ComponentModel.Win32Exception)
+        catch (System.ComponentModel.Win32Exception ex)
         {
-            return false; // UAC prompt cancelled or launch failed
+            // Typically Win32 error 1223 (ERROR_CANCELLED) - user declined the UAC prompt.
+            Log.Warning(ex, "Elevated sc.exe sequence {Verbs} could not be launched (UAC declined or launch failed)", string.Join(",", scVerbs));
+            return false;
         }
     }
 }

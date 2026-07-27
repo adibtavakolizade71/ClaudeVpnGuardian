@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using ClaudeVpnGuardian.Tray.Services;
+using Serilog;
 
 namespace ClaudeVpnGuardian.Tray.Windows;
 
@@ -50,13 +51,24 @@ public sealed class BackupsWindow : Window
 
         if (!Directory.Exists(GuardianPaths.BackupsDir))
         {
+            Log.Debug("BackupsWindow: backups directory {Dir} does not exist yet", GuardianPaths.BackupsDir);
             _statusText.Text = "No backups have been created yet.";
             return;
         }
 
-        var snapshots = Directory.GetDirectories(GuardianPaths.BackupsDir)
-            .OrderByDescending(d => d)
-            .ToList();
+        List<string> snapshots;
+        try
+        {
+            snapshots = Directory.GetDirectories(GuardianPaths.BackupsDir)
+                .OrderByDescending(d => d)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "BackupsWindow: failed to enumerate {Dir}", GuardianPaths.BackupsDir);
+            _statusText.Text = $"Failed to list backups: {ex.Message}";
+            return;
+        }
 
         if (snapshots.Count == 0)
         {
@@ -70,6 +82,7 @@ public sealed class BackupsWindow : Window
         }
 
         _list.SelectedIndex = 0;
+        Log.Information("BackupsWindow: loaded {Count} backup snapshot(s) from {Dir}", snapshots.Count, GuardianPaths.BackupsDir);
         _statusText.Text = $"{snapshots.Count} backup snapshot(s) found. A new one is captured automatically each time protection engages.";
     }
 
@@ -77,6 +90,7 @@ public sealed class BackupsWindow : Window
     {
         if (_list.SelectedItem is not ListBoxItem { Tag: string snapshotPath })
         {
+            Log.Debug("BackupsWindow: RestoreSelectedAsync called with no list selection");
             _statusText.Text = "Select a backup in the list first.";
             return;
         }
@@ -87,10 +101,13 @@ public sealed class BackupsWindow : Window
             "Restore Backup", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (confirm != MessageBoxResult.Yes)
         {
+            Log.Debug("BackupsWindow: user declined restore confirmation for {SnapshotPath}", snapshotPath);
             return;
         }
 
+        Log.Information("BackupsWindow: restoring backup {SnapshotPath}", snapshotPath);
         var result = await GuardianCliInvoker.RunElevatedAsync($"--restore-backup \"{snapshotPath}\"", TimeSpan.FromSeconds(30));
+        Log.Information("BackupsWindow: restore result Launched={Launched}, ExitCode={ExitCode}, StdErr={StdErr}", result.Launched, result.ExitCode, result.StdErr);
         _statusText.Text = result.Launched && result.ExitCode == 0
             ? "Backup restored successfully."
             : "Restore did not complete successfully - see the log file for details.";
@@ -103,9 +120,9 @@ public sealed class BackupsWindow : Window
             Directory.CreateDirectory(GuardianPaths.BackupsDir);
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(GuardianPaths.BackupsDir) { UseShellExecute = true });
         }
-        catch
+        catch (Exception ex)
         {
-            // best effort
+            Log.Warning(ex, "BackupsWindow: failed to open backups folder {Dir}", GuardianPaths.BackupsDir);
         }
     }
 }

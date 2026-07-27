@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using ClaudeVpnGuardian.Models;
 using ClaudeVpnGuardian.Tray.Services;
+using Serilog;
 
 namespace ClaudeVpnGuardian.Tray.Windows;
 
@@ -60,6 +61,7 @@ public sealed class DiagnosticsWindow : Window
 
     private async Task RunAsync()
     {
+        Log.Information("DiagnosticsWindow: RunAsync starting");
         _runButton.IsEnabled = false;
         _summaryText.Text = "Running diagnostics...";
         _grid.ItemsSource = null;
@@ -77,23 +79,36 @@ public sealed class DiagnosticsWindow : Window
                 {
                     report = JsonSerializer.Deserialize<DiagnosticsReport>(await File.ReadAllTextAsync(GuardianPaths.LastDiagnosticsFile));
                 }
+                else
+                {
+                    Log.Warning("DiagnosticsWindow: elevated run launched but {File} does not exist", GuardianPaths.LastDiagnosticsFile);
+                }
             }
             else
             {
                 // User declined the UAC prompt, or elevation failed - fall back to a
                 // non-elevated run so the user still gets a (Permissions-check-flagged) report.
+                Log.Information("DiagnosticsWindow: elevated run not launched ({StdErr}) - falling back to non-elevated run", elevatedResult.StdErr);
                 var nonElevated = await GuardianCliInvoker.RunAsync("--diagnostics", TimeSpan.FromSeconds(30));
                 if (!string.IsNullOrWhiteSpace(nonElevated.StdOut))
                 {
                     report = JsonSerializer.Deserialize<DiagnosticsReport>(nonElevated.StdOut);
                 }
+                else
+                {
+                    Log.Warning("DiagnosticsWindow: non-elevated run produced no stdout (StdErr: {StdErr})", nonElevated.StdErr);
+                }
             }
 
             if (report is null)
             {
+                Log.Error("DiagnosticsWindow: no diagnostics report produced by either elevated or non-elevated run");
                 _summaryText.Text = "Could not run diagnostics (ClaudeVpnGuardian.exe not found, or produced no report).";
                 return;
             }
+
+            Log.Information("DiagnosticsWindow: report received - OverallPassed={OverallPassed}, {FailedCount}/{TotalCount} checks failed",
+                report.OverallPassed, report.Checks.Count(c => !c.Passed), report.Checks.Count);
 
             _summaryText.Text = report.OverallPassed
                 ? $"All {report.Checks.Count} checks passed."
@@ -103,6 +118,7 @@ public sealed class DiagnosticsWindow : Window
         }
         catch (Exception ex)
         {
+            Log.Error(ex, "DiagnosticsWindow: RunAsync failed");
             _summaryText.Text = $"Diagnostics failed: {ex.Message}";
         }
         finally

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using ClaudeVpnGuardian.Tray.Services;
+using Serilog;
 
 namespace ClaudeVpnGuardian.Tray.Windows;
 
@@ -59,6 +60,7 @@ public sealed class ConfigWindow : Window
 
         if (_appSettingsPath is null)
         {
+            Log.Warning("ConfigWindow: appsettings.json could not be located");
             _statusText.Text = "appsettings.json could not be located - install ClaudeVpnGuardian first.";
             foreach (var child in stack.Children.OfType<UIElement>())
             {
@@ -94,9 +96,11 @@ public sealed class ConfigWindow : Window
             _publicIpProvidersBox.Text = JoinArray(json?["Vpn"]?["PublicIpProviders"]);
             _watchdogIntervalBox.Text = json?["Vpn"]?["WatchdogIntervalSeconds"]?.GetValue<int>().ToString() ?? "10";
             _logLevelCombo.SelectedItem = json?["Serilog"]?["MinimumLevel"]?.GetValue<string>() ?? "Information";
+            Log.Information("ConfigWindow: loaded configuration from {Path}", _appSettingsPath);
         }
         catch (Exception ex)
         {
+            Log.Error(ex, "ConfigWindow: failed to load configuration from {Path}", _appSettingsPath);
             _statusText.Text = $"Failed to load configuration: {ex.Message}";
         }
     }
@@ -125,6 +129,7 @@ public sealed class ConfigWindow : Window
 
         if (!int.TryParse(_watchdogIntervalBox.Text, out var watchdogSeconds) || watchdogSeconds < 2)
         {
+            Log.Debug("ConfigWindow: rejected invalid watchdog interval input '{Input}'", _watchdogIntervalBox.Text);
             _statusText.Text = "Watchdog interval must be a whole number of seconds (minimum 2).";
             return;
         }
@@ -149,6 +154,7 @@ public sealed class ConfigWindow : Window
             try
             {
                 File.WriteAllText(_appSettingsPath, content);
+                Log.Information("ConfigWindow: saved configuration to {Path}", _appSettingsPath);
                 _statusText.Text = "Saved. Restart the service (see tray menu) for changes to take effect.";
             }
             catch (UnauthorizedAccessException)
@@ -156,17 +162,21 @@ public sealed class ConfigWindow : Window
                 // appsettings.json lives under Program Files, not writable by a
                 // standard user - write to a temp file and copy it into place via one
                 // elevated command instead of running the whole Tray elevated.
+                Log.Information("ConfigWindow: direct write to {Path} denied (UnauthorizedAccessException) - falling back to elevated write", _appSettingsPath);
                 if (!TryElevatedWrite(content))
                 {
+                    Log.Warning("ConfigWindow: elevated write to {Path} failed or was cancelled", _appSettingsPath);
                     _statusText.Text = "Save requires administrator approval - the elevation prompt was cancelled or failed.";
                     return;
                 }
 
+                Log.Information("ConfigWindow: saved configuration via elevated write to {Path}", _appSettingsPath);
                 _statusText.Text = "Saved (elevated). Restart the service (see tray menu) for changes to take effect.";
             }
         }
         catch (Exception ex)
         {
+            Log.Error(ex, "ConfigWindow: failed to save configuration to {Path}", _appSettingsPath);
             _statusText.Text = $"Failed to save: {ex.Message}";
         }
     }
@@ -189,15 +199,21 @@ public sealed class ConfigWindow : Window
 
             using var process = Process.Start(psi);
             process?.WaitForExit(15000);
-            return process is { ExitCode: 0 };
+            var succeeded = process is { ExitCode: 0 };
+            if (!succeeded)
+            {
+                Log.Warning("ConfigWindow: elevated Copy-Item exited with code {ExitCode}", process?.ExitCode.ToString() ?? "(process null)");
+            }
+            return succeeded;
         }
-        catch (System.ComponentModel.Win32Exception)
+        catch (System.ComponentModel.Win32Exception ex)
         {
-            return false; // UAC prompt cancelled
+            Log.Warning(ex, "ConfigWindow: elevated write UAC prompt was cancelled or launch failed");
+            return false;
         }
         finally
         {
-            try { File.Delete(tempPath); } catch { /* best effort */ }
+            try { File.Delete(tempPath); } catch (Exception ex) { Log.Debug(ex, "ConfigWindow: failed to delete temp file {TempPath}", tempPath); }
         }
     }
 }

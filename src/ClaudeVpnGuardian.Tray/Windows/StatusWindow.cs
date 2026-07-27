@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using ClaudeVpnGuardian.Tray.Services;
+using Serilog;
 
 namespace ClaudeVpnGuardian.Tray.Windows;
 
@@ -70,36 +71,46 @@ public sealed class StatusWindow : Window
 
     public void UpdateFromPoll(PolledStatus polled)
     {
-        Dispatcher.Invoke(() =>
+        try
         {
-            _serviceStatusText.Text = polled.ServiceStatus?.ToString() ?? "Not installed / inaccessible";
+            Dispatcher.Invoke(() => ApplyPoll(polled));
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "StatusWindow: UpdateFromPoll failed to apply polled status to the UI");
+        }
+    }
 
-            var snapshot = polled.Snapshot;
-            if (snapshot is null)
-            {
-                _vpnHealthText.Text = "Unknown";
-                _adapterText.Text = "Unknown";
-                _dnsText.Text = "Unknown";
-                _ipv6Text.Text = "Unknown";
-                _firewallText.Text = "Unknown";
-                _claudeText.Text = "Unknown";
-                _publicIpText.Text = "Unknown";
-                _countryText.Text = "Unknown";
-                _lastCheckText.Text = "Never";
-                _failureReasonsText.Text = "-";
-                return;
-            }
+    private void ApplyPoll(PolledStatus polled)
+    {
+        _serviceStatusText.Text = polled.ServiceStatus?.ToString() ?? "Not installed / inaccessible";
 
-            _vpnHealthText.Text = snapshot.VpnHealthy ? "Yes" : "No";
-            _adapterText.Text = string.IsNullOrEmpty(snapshot.VpnAdapterName) ? "None identified" : $"{snapshot.VpnAdapterName} ({snapshot.VpnAdapterDescription})";
-            _dnsText.Text = snapshot.DnsLockedDown ? "Yes" : "No";
-            _ipv6Text.Text = snapshot.IPv6Locked ? "Yes" : "No";
-            _firewallText.Text = snapshot.FirewallLockedDown ? "Yes" : "No";
-            _claudeText.Text = snapshot.ClaudeRunning ? "Yes" : "No";
-            _publicIpText.Text = snapshot.PublicIp ?? "Unknown";
-            _countryText.Text = snapshot.CountryCode ?? "Unknown";
-            _lastCheckText.Text = snapshot.LastCheckUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
-            _failureReasonsText.Text = snapshot.FailureReasons.Count > 0 ? string.Join("; ", snapshot.FailureReasons) : "-";
-        });
+        var snapshot = polled.Snapshot;
+        if (snapshot is null)
+        {
+            Log.Debug("StatusWindow: no status snapshot available - showing 'Unknown' fields");
+            _vpnHealthText.Text = "Unknown";
+            _adapterText.Text = "Unknown";
+            _dnsText.Text = "Unknown";
+            _ipv6Text.Text = "Unknown";
+            _firewallText.Text = "Unknown";
+            _claudeText.Text = "Unknown";
+            _publicIpText.Text = "Unknown";
+            _countryText.Text = "Unknown";
+            _lastCheckText.Text = "Never";
+            _failureReasonsText.Text = "-";
+            return;
+        }
+
+        _vpnHealthText.Text = snapshot.VpnHealthy ? "Yes" : "No";
+        _adapterText.Text = string.IsNullOrEmpty(snapshot.VpnAdapterName) ? "None identified" : $"{snapshot.VpnAdapterName} ({snapshot.VpnAdapterDescription})";
+        _dnsText.Text = snapshot.DnsLockedDown ? "Yes" : "No";
+        _ipv6Text.Text = snapshot.IPv6Locked ? "Yes" : "No";
+        _firewallText.Text = snapshot.FirewallLockedDown ? "Yes" : "No";
+        _claudeText.Text = snapshot.ClaudeRunning ? "Yes" : "No";
+        _publicIpText.Text = snapshot.PublicIp ?? "Unknown";
+        _countryText.Text = snapshot.CountryCode ?? "Unknown";
+        _lastCheckText.Text = snapshot.LastCheckUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+        _failureReasonsText.Text = snapshot.FailureReasons.Count > 0 ? string.Join("; ", snapshot.FailureReasons) : "-";
     }
 }

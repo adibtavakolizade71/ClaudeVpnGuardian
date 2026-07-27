@@ -9,7 +9,14 @@
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>ClaudeVpnGuardian.Tray</RootNamespace>
     <AssemblyName>ClaudeVpnGuardian.Tray</AssemblyName>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <!--
+      Must be false: WPF's data-binding engine (XmlLanguage.GetSpecificCulture, used by
+      every DataGrid/Binding) throws "Cannot find non-neutral culture related to 'en-us'"
+      under invariant globalization mode on any non-English Windows locale - it needs the
+      real ICU/NLS culture tables to resolve the binding culture, not just number/date
+      formatting fallbacks.
+    -->
+    <InvariantGlobalization>false</InvariantGlobalization>
 
     <!--
       Single EXE, no installer: publishing with PublishSingleFile (framework dependent,
@@ -35,6 +42,8 @@
   <ItemGroup>
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
     <PackageReference Include="System.Management" Version="8.0.0" />
+    <PackageReference Include="Serilog" Version="4.0.1" />
+    <PackageReference Include="Serilog.Sinks.File" Version="5.0.0" />
   </ItemGroup>
 
   <ItemGroup>

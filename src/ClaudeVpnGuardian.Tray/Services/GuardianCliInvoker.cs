@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Serilog;
 
 namespace ClaudeVpnGuardian.Tray.Services;
 
@@ -25,8 +26,11 @@ public static class GuardianCliInvoker
         var exePath = GuardianLocator.FindExecutablePath();
         if (exePath is null)
         {
+            Log.Error("RunAsync('{Args}'): ClaudeVpnGuardian.exe could not be located", arguments);
             return new CliInvocationResult(false, -1, string.Empty, "ClaudeVpnGuardian.exe could not be located.");
         }
+
+        Log.Information("Launching (non-elevated): {ExePath} {Args}", exePath, arguments);
 
         var psi = new ProcessStartInfo(exePath, arguments)
         {
@@ -36,24 +40,41 @@ public static class GuardianCliInvoker
             RedirectStandardError = true
         };
 
-        using var process = new Process { StartInfo = psi };
-        process.Start();
-
-        var stdOutTask = process.StandardOutput.ReadToEndAsync();
-        var stdErrTask = process.StandardError.ReadToEndAsync();
-
-        using var cts = new CancellationTokenSource(timeout);
         try
         {
-            await process.WaitForExitAsync(cts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
-            return new CliInvocationResult(true, -1, string.Empty, $"Timed out after {timeout.TotalSeconds:0}s");
-        }
+            using var process = new Process { StartInfo = psi };
+            process.Start();
 
-        return new CliInvocationResult(true, process.ExitCode, await stdOutTask, await stdErrTask);
+            var stdOutTask = process.StandardOutput.ReadToEndAsync();
+            var stdErrTask = process.StandardError.ReadToEndAsync();
+
+            using var cts = new CancellationTokenSource(timeout);
+            try
+            {
+                await process.WaitForExitAsync(cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                Log.Error("RunAsync('{Args}') timed out after {Timeout}s - killing process tree", arguments, timeout.TotalSeconds);
+                try { process.Kill(entireProcessTree: true); } catch (Exception ex) { Log.Debug(ex, "Failed to kill timed-out process"); }
+                return new CliInvocationResult(true, -1, string.Empty, $"Timed out after {timeout.TotalSeconds:0}s");
+            }
+
+            var stdOut = await stdOutTask;
+            var stdErr = await stdErrTask;
+            Log.Information("RunAsync('{Args}') exited with code {ExitCode}", arguments, process.ExitCode);
+            if (!string.IsNullOrWhiteSpace(stdErr))
+            {
+                Log.Warning("RunAsync('{Args}') stderr: {StdErr}", arguments, stdErr);
+            }
+
+            return new CliInvocationResult(true, process.ExitCode, stdOut, stdErr);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "RunAsync('{Args}') failed to launch or run", arguments);
+            return new CliInvocationResult(false, -1, string.Empty, ex.Message);
+        }
     }
 
     /// <summary>
@@ -68,8 +89,11 @@ public static class GuardianCliInvoker
         var exePath = GuardianLocator.FindExecutablePath();
         if (exePath is null)
         {
+            Log.Error("RunElevatedAsync('{Args}'): ClaudeVpnGuardian.exe could not be located", arguments);
             return new CliInvocationResult(false, -1, string.Empty, "ClaudeVpnGuardian.exe could not be located.");
         }
+
+        Log.Information("Launching (elevated): {ExePath} {Args}", exePath, arguments);
 
         var psi = new ProcessStartInfo(exePath, arguments)
         {
@@ -84,6 +108,7 @@ public static class GuardianCliInvoker
             using var process = Process.Start(psi);
             if (process is null)
             {
+                Log.Error("RunElevatedAsync('{Args}'): Process.Start returned null", arguments);
                 return new CliInvocationResult(false, -1, string.Empty, "Failed to start the elevated process.");
             }
 
@@ -94,15 +119,23 @@ public static class GuardianCliInvoker
             }
             catch (OperationCanceledException)
             {
+                Log.Error("RunElevatedAsync('{Args}') timed out after {Timeout}s", arguments, timeout.TotalSeconds);
                 return new CliInvocationResult(true, -1, string.Empty, $"Timed out after {timeout.TotalSeconds:0}s");
             }
 
+            Log.Information("RunElevatedAsync('{Args}') exited with code {ExitCode}", arguments, process.ExitCode);
             return new CliInvocationResult(true, process.ExitCode, string.Empty, string.Empty);
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
             // ERROR_CANCELLED - user declined the UAC prompt.
+            Log.Warning("RunElevatedAsync('{Args}'): UAC elevation prompt was cancelled by the user", arguments);
             return new CliInvocationResult(false, -1, string.Empty, "The UAC elevation prompt was cancelled by the user.");
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "RunElevatedAsync('{Args}') failed to launch or run", arguments);
+            return new CliInvocationResult(false, -1, string.Empty, ex.Message);
         }
     }
 }

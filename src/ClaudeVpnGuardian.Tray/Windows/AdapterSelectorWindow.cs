@@ -5,6 +5,7 @@ using ClaudeVpnGuardian.Interop;
 using ClaudeVpnGuardian.Models;
 using ClaudeVpnGuardian.Tray.Models;
 using ClaudeVpnGuardian.Tray.Services;
+using Serilog;
 
 namespace ClaudeVpnGuardian.Tray.Windows;
 
@@ -90,6 +91,7 @@ public sealed class AdapterSelectorWindow : Window
         _statusText.Text = "Loading adapters...";
         _grid.ItemsSource = null;
 
+        Log.Information("AdapterSelectorWindow: LoadAdaptersAsync starting");
         List<AdapterInfo> adapters;
         try
         {
@@ -101,20 +103,24 @@ public sealed class AdapterSelectorWindow : Window
         }
         catch (OperationCanceledException)
         {
+            Log.Error("AdapterSelectorWindow: LoadAdaptersAsync timed out after 15s enumerating adapters");
             _statusText.Text = "Timed out enumerating network adapters (WMI may be slow or unresponsive). Click Refresh to try again.";
             return;
         }
         catch (Exception ex)
         {
+            Log.Error(ex, "AdapterSelectorWindow: LoadAdaptersAsync failed to enumerate adapters");
             _statusText.Text = $"Failed to enumerate network adapters: {ex.Message}";
             return;
         }
 
+        Log.Information("AdapterSelectorWindow: enumerated {Count} adapter(s)", adapters.Count);
         _allAdapters = adapters;
         ApplyFilter();
 
         if (_allAdapters.Count == 0)
         {
+            Log.Warning("AdapterSelectorWindow: zero adapters returned - UI will show empty grid");
             _statusText.Text = "No network adapters were found on this system.";
             return;
         }
@@ -155,6 +161,7 @@ public sealed class AdapterSelectorWindow : Window
     {
         if (_grid.SelectedItem is not AdapterInfo adapter)
         {
+            Log.Debug("AdapterSelectorWindow: SelectCurrentAdapter called with no grid selection");
             _statusText.Text = "Select an adapter in the list first.";
             return;
         }
@@ -169,18 +176,30 @@ public sealed class AdapterSelectorWindow : Window
             LastKnownAlias = adapter.FriendlyName
         };
 
-        VpnAdapterSelectionStore.Save(selection);
-        _statusText.Text = $"'{adapter.FriendlyName}' saved as the VPN adapter. Restart the service (see tray menu) for it to take effect immediately, " +
-                            "or it will be picked up on the next health check.";
+        try
+        {
+            VpnAdapterSelectionStore.Save(selection);
+            Log.Information("AdapterSelectorWindow: saved adapter selection '{FriendlyName}' (GUID={Guid}, MAC={Mac})", adapter.FriendlyName, adapter.InterfaceGuid, adapter.MacAddress);
+            _statusText.Text = $"'{adapter.FriendlyName}' saved as the VPN adapter. Restart the service (see tray menu) for it to take effect immediately, " +
+                                "or it will be picked up on the next health check.";
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "AdapterSelectorWindow: failed to save adapter selection for '{FriendlyName}'", adapter.FriendlyName);
+            _statusText.Text = $"Failed to save the selected adapter: {ex.Message}";
+        }
     }
 
     private void ValidateCurrentAdapter()
     {
         if (_grid.SelectedItem is not AdapterInfo adapter)
         {
+            Log.Debug("AdapterSelectorWindow: ValidateCurrentAdapter called with no grid selection");
             _statusText.Text = "Select an adapter in the list first.";
             return;
         }
+
+        Log.Information("AdapterSelectorWindow: validating adapter '{FriendlyName}'", adapter.FriendlyName);
 
         // Persist the selection first so the diagnostics run (which re-resolves the
         // adapter the same way the service does) actually tests THIS adapter.

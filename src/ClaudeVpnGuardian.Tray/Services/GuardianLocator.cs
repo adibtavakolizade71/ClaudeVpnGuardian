@@ -1,3 +1,5 @@
+using Serilog;
+
 namespace ClaudeVpnGuardian.Tray.Services;
 
 /// <summary>
@@ -15,6 +17,16 @@ public static class GuardianLocator
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ClaudeVpnGuardian", "ClaudeVpnGuardian.exe")
         };
 
-        return candidates.FirstOrDefault(File.Exists);
+        var found = candidates.FirstOrDefault(File.Exists);
+        if (found is null)
+        {
+            Log.Error("FindExecutablePath: ClaudeVpnGuardian.exe not found in any candidate location: {Candidates}", string.Join(", ", candidates));
+        }
+        else
+        {
+            Log.Debug("FindExecutablePath: resolved to {Path}", found);
+        }
+
+        return found;
     }
 }

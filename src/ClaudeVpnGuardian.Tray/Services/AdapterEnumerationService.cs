@@ -2,6 +2,7 @@ using System.Management;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using ClaudeVpnGuardian.Tray.Models;
+using Serilog;
 
 namespace ClaudeVpnGuardian.Tray.Services;
 
@@ -16,14 +17,35 @@ public static class AdapterEnumerationService
 {
     public static List<AdapterInfo> EnumerateAll()
     {
+        Log.Debug("EnumerateAll: starting adapter enumeration");
         var wmiByMac = LoadWmiAdapterInfo();
 
-        return NetworkInterface.GetAllNetworkInterfaces()
-            .Where(nic => nic.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+        List<NetworkInterface> nics;
+        try
+        {
+            nics = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(nic => nic.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "EnumerateAll: NetworkInterface.GetAllNetworkInterfaces() failed");
+            return new List<AdapterInfo>();
+        }
+
+        var result = nics
             .Select(nic => BuildInfo(nic, wmiByMac))
             .OrderByDescending(a => a.IsLikelyVpn)
             .ThenBy(a => a.FriendlyName)
             .ToList();
+
+        Log.Information("EnumerateAll: found {Count} adapter(s), {VpnCount} flagged as likely-VPN", result.Count, result.Count(a => a.IsLikelyVpn));
+        if (result.Count == 0)
+        {
+            Log.Warning("EnumerateAll: zero adapters returned by NetworkInterface.GetAllNetworkInterfaces() (excluding loopback) - this is why the selector UI would show an empty list");
+        }
+
+        return result;
     }
 
     private static AdapterInfo BuildInfo(NetworkInterface nic, Dictionary<string, (string Manufacturer, string DriverDescription)> wmiByMac)
@@ -113,18 +135,19 @@ public static class AdapterEnumerationService
                             result[NormalizeMac(mac)] = (manufacturer, name);
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // skip malformed entry
+                        Log.Debug(ex, "LoadWmiAdapterInfo: skipping malformed WMI adapter entry");
                     }
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // WMI unavailable - callers get "Unknown" for manufacturer/driver, everything else still works
+            Log.Warning(ex, "LoadWmiAdapterInfo: WMI query failed or timed out - manufacturer/driver fields will show as 'Unknown', adapter list itself is unaffected");
         }
 
+        Log.Debug("LoadWmiAdapterInfo: loaded {Count} WMI adapter record(s)", result.Count);
         return result;
     }
 

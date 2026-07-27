@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Serilog;
 
 namespace ClaudeVpnGuardian.Tray.Services;
 
@@ -17,6 +18,9 @@ public static class ClaudeProcessHelper
         var rootName = ReadConfiguredRootProcessName();
         var exePath = FindKnownClaudePath();
 
+        Log.Information("RestartClaude: rootName={RootName}, knownExePath={ExePath}", rootName, exePath ?? "(none)");
+
+        int killedCount = 0;
         try
         {
             foreach (var process in Process.GetProcessesByName(rootName))
@@ -26,31 +30,37 @@ public static class ClaudeProcessHelper
                     try
                     {
                         process.Kill(entireProcessTree: true);
+                        killedCount++;
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // already exiting
+                        Log.Debug(ex, "RestartClaude: failed to kill pid {Pid} (may already be exiting)", process.Id);
                     }
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // no matching processes, or access denied to some of them - proceed to relaunch anyway
+            Log.Warning(ex, "RestartClaude: failed to enumerate processes named {RootName}", rootName);
         }
+
+        Log.Information("RestartClaude: terminated {Count} process(es) named {RootName}", killedCount, rootName);
 
         if (exePath is null || !File.Exists(exePath))
         {
+            Log.Warning("RestartClaude: no known/valid executable path to relaunch - known path file may be empty (Claude has never run while the service was watching) or the app was moved/uninstalled");
             return false;
         }
 
         try
         {
             Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
+            Log.Information("RestartClaude: relaunched {ExePath}", exePath);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Error(ex, "RestartClaude: failed to launch {ExePath}", exePath);
             return false;
         }
     }
@@ -70,10 +80,14 @@ public static class ClaudeProcessHelper
                     return first.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? first[..^4] : first;
                 }
             }
+            else
+            {
+                Log.Debug("ReadConfiguredRootProcessName: appsettings.json not found, defaulting to 'Claude'");
+            }
         }
-        catch
+        catch (Exception ex)
         {
-            // fall through to default
+            Log.Warning(ex, "ReadConfiguredRootProcessName: failed to read appsettings.json, defaulting to 'Claude'");
         }
 
         return "Claude";
@@ -85,14 +99,22 @@ public static class ClaudeProcessHelper
         {
             if (!File.Exists(GuardianPaths.KnownClaudePathsFile))
             {
+                Log.Debug("FindKnownClaudePath: {File} does not exist yet", GuardianPaths.KnownClaudePathsFile);
                 return null;
             }
 
             var paths = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(GuardianPaths.KnownClaudePathsFile)) ?? new();
-            return paths.FirstOrDefault(File.Exists);
+            var found = paths.FirstOrDefault(File.Exists);
+            if (found is null)
+            {
+                Log.Debug("FindKnownClaudePath: {Count} known path(s) recorded, none currently exist on disk", paths.Count);
+            }
+
+            return found;
         }
-        catch
+        catch (Exception ex)
         {
+            Log.Warning(ex, "FindKnownClaudePath: failed to read/parse {File}", GuardianPaths.KnownClaudePathsFile);
             return null;
         }
     }
