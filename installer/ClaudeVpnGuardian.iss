@@ -12,7 +12,7 @@
 ; only the already-required .NET 8 runtime), then invokes ISCC against this script.
 
 #define AppName "Claude VPN Guardian"
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.1"
 #define AppPublisher "ClaudeVpnGuardian Contributors"
 #define AppExeName "ClaudeVpnGuardian.exe"
 #define TrayExeName "ClaudeVpnGuardian.Tray.exe"
@@ -35,6 +35,7 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#TrayExeName}
+SetupIconFile=..\assets\app-icon.ico
 WizardStyle=modern
 DisableWelcomePage=no
 SetupLogging=yes

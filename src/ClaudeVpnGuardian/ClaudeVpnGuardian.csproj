@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>ClaudeVpnGuardian</RootNamespace>
     <AssemblyName>ClaudeVpnGuardian</AssemblyName>
+    <ApplicationIcon>..\..\assets\app-icon.ico</ApplicationIcon>
     <UseWindowsService>true</UseWindowsService>
     <ServiceName>ClaudeVpnGuardian</ServiceName>
     <Platforms>AnyCPU;x64</Platforms>

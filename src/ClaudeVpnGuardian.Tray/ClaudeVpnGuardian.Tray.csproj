@@ -9,6 +9,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>ClaudeVpnGuardian.Tray</RootNamespace>
     <AssemblyName>ClaudeVpnGuardian.Tray</AssemblyName>
+    <ApplicationIcon>..\..\assets\app-icon.ico</ApplicationIcon>
     <!--
       Must be false: WPF's data-binding engine (XmlLanguage.GetSpecificCulture, used by
       every DataGrid/Binding) throws "Cannot find non-neutral culture related to 'en-us'"
