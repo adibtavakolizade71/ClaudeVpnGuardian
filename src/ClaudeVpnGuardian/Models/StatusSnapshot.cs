@@ -25,6 +25,12 @@ public sealed class StatusSnapshot
 
     public bool FirewallLockedDown { get; set; }
 
+    public bool TimeZoneForced { get; set; }
+
+    public string? SystemTimeZoneId { get; set; }
+
+    public string? TimeZoneTargetId { get; set; }
+
     public bool ClaudeRunning { get; set; }
 
     public string? PublicIp { get; set; }

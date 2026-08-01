@@ -49,4 +49,16 @@ public class OptionsDefaultsTests
 
         Assert.Empty(options.VpnClientExecutables);
     }
+
+    [Fact]
+    public void TimeZoneOptions_DefaultOffAndEmpty()
+    {
+        // Time zone forcing is opt-in: it changes a user-visible system setting, so it
+        // must never be on or point at a time zone unless explicitly configured.
+        var options = new TimeZoneOptions();
+
+        Assert.False(options.Enabled);
+        Assert.Empty(options.TimeZoneId);
+        Assert.Contains("timezone-backup.json", options.StateFilePath);
+    }
 }

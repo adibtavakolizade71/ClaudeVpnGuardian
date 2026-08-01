@@ -36,6 +36,8 @@ src/ClaudeVpnGuardian/
     DiagnosticsService.cs         richer read-only diagnostic sweep (--diagnostics)
     PanicResetService.cs          service-independent full restore (--panic-reset)
     BackupBundleService.cs        timestamped snapshots (--restore-backup)
+    TimeZoneGuardService.cs       session-scoped time-zone forcing / restore (tzutil)
+    CountryTimeZoneMapper.cs      country code -> Windows time-zone map (auto fallback)
   Interop/                        P/Invoke, adapter-pattern matcher, process/DNS-probe helpers,
                                    VpnAdapterSelectionStore / StatusSnapshotStore (Tray IPC)
 src/ClaudeVpnGuardian.Tray/       WPF tray management console - see "Tray app" below
@@ -165,8 +167,9 @@ launches the Tray app (registered to start at every logon), and creates Start Me
 
 Then use the Tray icon's **"Select VPN Adapter..."** menu item to pick your VPN
 adapter graphically, and **"Open Configuration"** for VPN client executable names, DNS
-kill-switch addresses, public IP providers, watchdog interval, and log level -
-everything is selectable from the UI, no need to hand-edit `appsettings.json`.
+kill-switch addresses, public IP providers, watchdog interval, time-zone forcing, and
+log level - everything is selectable from the UI, no need to hand-edit
+`appsettings.json`.
 
 **Alternative - PowerShell scripts** (for development, or environments where running
 an installer .exe isn't an option):
@@ -208,6 +211,31 @@ See `src/ClaudeVpnGuardian/appsettings.json` for every other tunable (connectivi
 test hosts/timeouts, GeoIP/public-IP provider lists and cache TTL, blocked country
 codes, firewall rule prefix, backup file paths, restart delay, watchdog interval,
 etc). Config changes require `Restart-Service ClaudeVpnGuardian` to take effect.
+
+### Time-zone forcing
+
+Optionally forces the system time zone while protection is active, and restores your
+real time zone when it is disabled:
+
+- `TimeZone.Enabled: true` forces the time zone for the **whole protected session** -
+  from service start until protection is explicitly disabled (Close Claude & Disable
+  Protection, Panic Reset / Emergency Restore, or stopping the service) - then restores
+  the original time zone. It is deliberately **not** tied to VPN health flicker: once
+  engaged it stays engaged for the session, and a healthy/unhealthy toggle does not flip
+  it back. The original time zone is persisted (`timezone-backup.json`) so even a crash
+  mid-session is reconciled on the next startup.
+- `TimeZone.TimeZoneId` is an explicit Windows time-zone ID (the same values `tzutil /g`
+  / `TimeZoneInfo.Local.Id` return), e.g. `Iran Standard Time` or
+  `W. Europe Standard Time`. An explicit selection **always wins**.
+- Leave `TimeZoneId` empty (with `Enabled: true`) to instead **follow the VPN's exit
+  country**: the service sets the time zone of the country the VPN currently exits
+  through, using a best-effort ISO country-code -> Windows time-zone map
+  (`CountryTimeZoneMapper`), and follows it if the VPN fails over to another country.
+  If no country is detected (e.g. the VPN never connects) nothing is forced.
+- The Status window's "Time zone:" row shows the effective target - `(forced)` when it
+  is currently applied, `(pending)` before the first health evaluation resolves the
+  target - and the tray's "Open Configuration" window has a checkbox + time-zone
+  dropdown for all of it.
 
 ## Install / uninstall
 
@@ -254,13 +282,15 @@ uninstalling anything.
 
 ## Automated tests
 
-`tests/ClaudeVpnGuardian.Tests` (xUnit, 23 tests) covers the logic that's
+`tests/ClaudeVpnGuardian.Tests` (xUnit, 57 tests) covers the logic that's
 meaningfully testable without live OS/network/firewall state: adapter-pattern
 matching (regex, literal fallback, case-insensitivity, renamed-adapter scenarios),
-PowerShell argument-escaping helpers, the health-result DTOs, and the safe-by-default
-configuration values (e.g. `IR` in the default blocked-country list, loopback as the
-default kill-switch DNS, `VpnClientExecutables` defaulting empty rather than assuming
-any vendor). Run with:
+PowerShell argument-escaping helpers, the health-result DTOs, time-zone target
+resolution (explicit selection always wins over VPN-country auto-detection) and the
+country -> time-zone map (every mapped ID is validated against the real Windows time
+zone list), and the safe-by-default configuration values (e.g. `IR` in the default
+blocked-country list, loopback as the default kill-switch DNS, `VpnClientExecutables`
+defaulting empty rather than assuming any vendor). Run with:
 
 ```powershell
 dotnet test

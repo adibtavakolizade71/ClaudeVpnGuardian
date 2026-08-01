@@ -31,6 +31,7 @@ public sealed class VpnGuardianWorker : BackgroundService
     private readonly IStartupSelfTestService _startupSelfTestService;
     private readonly IBackupBundleService _backupBundleService;
     private readonly IPublicIpValidator _publicIpValidator;
+    private readonly ITimeZoneGuardService _timeZoneGuardService;
     private readonly VpnOptions _options;
     private readonly ClaudeOptions _claudeOptions;
     private readonly ILogger<VpnGuardianWorker> _logger;
@@ -53,6 +54,7 @@ public sealed class VpnGuardianWorker : BackgroundService
         IStartupSelfTestService startupSelfTestService,
         IBackupBundleService backupBundleService,
         IPublicIpValidator publicIpValidator,
+        ITimeZoneGuardService timeZoneGuardService,
         IOptionsMonitor<VpnOptions> options,
         IOptionsMonitor<ClaudeOptions> claudeOptions,
         ILogger<VpnGuardianWorker> logger)
@@ -66,6 +68,7 @@ public sealed class VpnGuardianWorker : BackgroundService
         _startupSelfTestService = startupSelfTestService;
         _backupBundleService = backupBundleService;
         _publicIpValidator = publicIpValidator;
+        _timeZoneGuardService = timeZoneGuardService;
         _options = options.CurrentValue;
         _claudeOptions = claudeOptions.CurrentValue;
         _logger = logger;
@@ -90,6 +93,14 @@ public sealed class VpnGuardianWorker : BackgroundService
         // immediately re-closes it in the same breath.
         _logger.LogInformation("Reconciling any stale state left over from a previous run before (re-)engaging lockdown");
         await CleanupStaleStateAsync(stoppingToken);
+
+        // Time zone forcing is session-scoped: once protection is engaged it stays
+        // forced (VPN healthy/unhealthy flicker does not flip it back) until the
+        // service is stopped, Panic Reset / Emergency Restore runs, or the next
+        // startup's crash-safe cleanup reconciles it. At startup the VPN exit country
+        // is not yet known, so only an explicit configured time zone applies here; a
+        // country-derived target is applied from the first health evaluation onwards.
+        await _timeZoneGuardService.ApplyAsync(null, stoppingToken);
 
         _logger.LogWarning("ClaudeVpnGuardian starting - engaging fail-closed lockdown until VPN health is confirmed");
 
@@ -129,6 +140,7 @@ public sealed class VpnGuardianWorker : BackgroundService
             await _dnsGuardService.RestoreAsync(null, cancellationToken);
             await _ipv6GuardService.RestoreAsync(cancellationToken);
             await _firewallGuardService.RemoveAllRulesAsync(cancellationToken);
+            await _timeZoneGuardService.RestoreAsync(cancellationToken);
         }
         catch (Exception ex)
         {
@@ -164,6 +176,11 @@ public sealed class VpnGuardianWorker : BackgroundService
         {
             _debounceCts?.Cancel();
         }
+
+        // Time zone is deliberately NOT part of the kill switch and IS restored here:
+        // stopping the service ends the protected session, so the user's real time zone
+        // must come back (the user's "disable protection -> restore time zone" contract).
+        await _timeZoneGuardService.RestoreAsync(cancellationToken);
 
         // Deliberately NOT restoring DNS/IPv6/firewall/Claude here: stopping the service
         // must never be a backdoor around the kill switch (e.g. malware calling
@@ -311,6 +328,11 @@ public sealed class VpnGuardianWorker : BackgroundService
                 claudeRunning = false;
             }
 
+            // When no explicit time zone is configured, the exit-country-derived one
+            // becomes known only after the health check resolves the public IP, so this
+            // is where a country-based target gets applied / followed across VPN failover.
+            await _timeZoneGuardService.ApplyAsync(publicIpCached.CountryCode, cancellationToken);
+
             StatusSnapshotStore.Save(new StatusSnapshot
             {
                 LastCheckUtc = DateTime.UtcNow,
@@ -321,6 +343,9 @@ public sealed class VpnGuardianWorker : BackgroundService
                 DnsLockedDown = !result.Healthy,
                 IPv6Locked = !result.Healthy,
                 FirewallLockedDown = !result.Healthy,
+                TimeZoneForced = _timeZoneGuardService.IsApplied(),
+                SystemTimeZoneId = TimeZoneInfo.Local.Id,
+                TimeZoneTargetId = _timeZoneGuardService.ResolveTargetTimeZoneId(publicIpCached.CountryCode),
                 ClaudeRunning = claudeRunning,
                 PublicIp = publicIpCached.PublicIp,
                 CountryCode = publicIpCached.CountryCode

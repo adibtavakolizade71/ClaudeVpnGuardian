@@ -9,17 +9,20 @@ public sealed class PanicResetService : IPanicResetService
     private readonly IDnsGuardService _dnsGuardService;
     private readonly IIPv6GuardService _ipv6GuardService;
     private readonly IFirewallGuardService _firewallGuardService;
+    private readonly ITimeZoneGuardService _timeZoneGuardService;
     private readonly ILogger<PanicResetService> _logger;
 
     public PanicResetService(
         IDnsGuardService dnsGuardService,
         IIPv6GuardService ipv6GuardService,
         IFirewallGuardService firewallGuardService,
+        ITimeZoneGuardService timeZoneGuardService,
         ILogger<PanicResetService> logger)
     {
         _dnsGuardService = dnsGuardService;
         _ipv6GuardService = ipv6GuardService;
         _firewallGuardService = firewallGuardService;
+        _timeZoneGuardService = timeZoneGuardService;
         _logger = logger;
     }
 
@@ -62,6 +65,18 @@ public sealed class PanicResetService : IPanicResetService
             success = false;
             steps.Add($"Firewall restore FAILED: {ex.Message}");
             _logger.LogError(ex, "Panic reset: firewall restore failed");
+        }
+
+        try
+        {
+            await _timeZoneGuardService.RestoreAsync(cancellationToken);
+            steps.Add("System time zone restored");
+        }
+        catch (Exception ex)
+        {
+            success = false;
+            steps.Add($"Time zone restore FAILED: {ex.Message}");
+            _logger.LogError(ex, "Panic reset: time zone restore failed");
         }
 
         try

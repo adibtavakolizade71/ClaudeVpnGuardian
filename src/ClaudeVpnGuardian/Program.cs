@@ -145,6 +145,7 @@ static void ConfigureServices(IServiceCollection services, IConfiguration config
     services.Configure<DnsGuardOptions>(configuration.GetSection(DnsGuardOptions.SectionName));
     services.Configure<FirewallOptions>(configuration.GetSection(FirewallOptions.SectionName));
     services.Configure<IPv6Options>(configuration.GetSection(IPv6Options.SectionName));
+    services.Configure<TimeZoneOptions>(configuration.GetSection(TimeZoneOptions.SectionName));
 
     services.AddHttpClient(nameof(PublicIpValidator));
 
@@ -154,6 +155,7 @@ static void ConfigureServices(IServiceCollection services, IConfiguration config
     services.AddSingleton<IIPv6GuardService, IPv6GuardService>();
     services.AddSingleton<IFirewallGuardService, FirewallGuardService>();
     services.AddSingleton<IClaudeProcessGuardService, ClaudeProcessGuardService>();
+    services.AddSingleton<ITimeZoneGuardService, TimeZoneGuardService>();
     services.AddSingleton<IVpnClientDiscoveryService, VpnClientDiscoveryService>();
     services.AddSingleton<IStartupSelfTestService, StartupSelfTestService>();
     services.AddSingleton<IDiagnosticsService, DiagnosticsService>();

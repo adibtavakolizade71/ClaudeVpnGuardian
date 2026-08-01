@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using ClaudeVpnGuardian.Models;
 using ClaudeVpnGuardian.Tray.Services;
 using Serilog;
 
@@ -18,6 +19,7 @@ public sealed class StatusWindow : Window
     private readonly TextBlock _dnsText = new();
     private readonly TextBlock _ipv6Text = new();
     private readonly TextBlock _firewallText = new();
+    private readonly TextBlock _timeZoneText = new();
     private readonly TextBlock _claudeText = new();
     private readonly TextBlock _publicIpText = new();
     private readonly TextBlock _countryText = new();
@@ -58,6 +60,7 @@ public sealed class StatusWindow : Window
         AddRow("DNS locked down:", _dnsText);
         AddRow("IPv6 locked:", _ipv6Text);
         AddRow("Firewall locked down:", _firewallText);
+        AddRow("Time zone:", _timeZoneText);
         AddRow("Claude running:", _claudeText);
         AddRow("Public IP:", _publicIpText);
         AddRow("Country:", _countryText);
@@ -94,6 +97,7 @@ public sealed class StatusWindow : Window
             _dnsText.Text = "Unknown";
             _ipv6Text.Text = "Unknown";
             _firewallText.Text = "Unknown";
+            _timeZoneText.Text = "Unknown";
             _claudeText.Text = "Unknown";
             _publicIpText.Text = "Unknown";
             _countryText.Text = "Unknown";
@@ -107,10 +111,25 @@ public sealed class StatusWindow : Window
         _dnsText.Text = snapshot.DnsLockedDown ? "Yes" : "No";
         _ipv6Text.Text = snapshot.IPv6Locked ? "Yes" : "No";
         _firewallText.Text = snapshot.FirewallLockedDown ? "Yes" : "No";
+        _timeZoneText.Text = FormatTimeZone(snapshot);
         _claudeText.Text = snapshot.ClaudeRunning ? "Yes" : "No";
         _publicIpText.Text = snapshot.PublicIp ?? "Unknown";
         _countryText.Text = snapshot.CountryCode ?? "Unknown";
         _lastCheckText.Text = snapshot.LastCheckUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
         _failureReasonsText.Text = snapshot.FailureReasons.Count > 0 ? string.Join("; ", snapshot.FailureReasons) : "-";
+    }
+
+    private static string FormatTimeZone(StatusSnapshot snapshot)
+    {
+        // When forcing is configured, surface the effective target (the user's explicit
+        // selection when one is set, otherwise the VPN country's time zone) and whether
+        // it is currently applied. Otherwise just show the real system time zone.
+        var target = snapshot.TimeZoneTargetId;
+        if (!string.IsNullOrEmpty(target))
+        {
+            return snapshot.TimeZoneForced ? $"{target} (forced)" : $"{target} (pending)";
+        }
+
+        return string.IsNullOrEmpty(snapshot.SystemTimeZoneId) ? "Not configured" : snapshot.SystemTimeZoneId;
     }
 }

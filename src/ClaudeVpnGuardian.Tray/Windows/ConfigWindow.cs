@@ -24,6 +24,9 @@ public sealed class ConfigWindow : Window
     private readonly TextBox _publicIpProvidersBox = new();
     private readonly TextBox _watchdogIntervalBox = new();
     private readonly ComboBox _logLevelCombo = new();
+    private readonly CheckBox _timeZoneEnabledCheck = new() { Content = "Force system time zone while protected (restored when protection is disabled)" };
+    private readonly ComboBox _timeZoneCombo = new() { DisplayMemberPath = nameof(TimeZoneInfo.DisplayName) };
+    private readonly TextBlock _timeZoneHintText = new() { Text = "Leave the time zone unselected to automatically use the time zone of the country the VPN is connected to.", TextWrapping = TextWrapping.Wrap, FontSize = 11, Opacity = 0.8 };
     private readonly TextBlock _statusText = new() { Margin = new Thickness(0, 8, 0, 0) };
 
     private readonly string? _appSettingsPath;
@@ -46,6 +49,14 @@ public sealed class ConfigWindow : Window
 
         _logLevelCombo.ItemsSource = new[] { "Verbose", "Debug", "Information", "Warning", "Error", "Fatal" };
         stack.Children.Add(Labeled("Logging level:", _logLevelCombo));
+
+        _timeZoneCombo.ItemsSource = TimeZoneInfo.GetSystemTimeZones();
+        _timeZoneCombo.IsEnabled = false;
+        _timeZoneEnabledCheck.Checked += (_, _) => _timeZoneCombo.IsEnabled = true;
+        _timeZoneEnabledCheck.Unchecked += (_, _) => _timeZoneCombo.IsEnabled = false;
+        stack.Children.Add(Labeled("Time zone:", _timeZoneCombo));
+        stack.Children.Add(_timeZoneEnabledCheck);
+        stack.Children.Add(_timeZoneHintText);
 
         var buttonPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
         var saveButton = new Button { Content = "Save", Width = 100 };
@@ -96,6 +107,14 @@ public sealed class ConfigWindow : Window
             _publicIpProvidersBox.Text = JoinArray(json?["Vpn"]?["PublicIpProviders"]);
             _watchdogIntervalBox.Text = json?["Vpn"]?["WatchdogIntervalSeconds"]?.GetValue<int>().ToString() ?? "10";
             _logLevelCombo.SelectedItem = json?["Serilog"]?["MinimumLevel"]?.GetValue<string>() ?? "Information";
+
+            var timeZoneSection = json?["TimeZone"];
+            _timeZoneEnabledCheck.IsChecked = timeZoneSection?["Enabled"]?.GetValue<bool>() ?? false;
+            var timeZoneId = timeZoneSection?["TimeZoneId"]?.GetValue<string>() ?? string.Empty;
+            _timeZoneCombo.SelectedItem = _timeZoneCombo.Items.Cast<TimeZoneInfo>()
+                .FirstOrDefault(t => string.Equals(t.Id, timeZoneId, StringComparison.OrdinalIgnoreCase));
+            _timeZoneCombo.IsEnabled = _timeZoneEnabledCheck.IsChecked == true;
+
             Log.Information("ConfigWindow: loaded configuration from {Path}", _appSettingsPath);
         }
         catch (Exception ex)
@@ -145,6 +164,10 @@ public sealed class ConfigWindow : Window
 
             json["Dns"] ??= new JsonObject();
             json["Dns"]!["KillSwitchDns"] = SplitToArray(_dnsKillSwitchBox.Text);
+
+            json["TimeZone"] ??= new JsonObject();
+            json["TimeZone"]!["Enabled"] = _timeZoneEnabledCheck.IsChecked == true;
+            json["TimeZone"]!["TimeZoneId"] = (_timeZoneCombo.SelectedItem as TimeZoneInfo)?.Id ?? string.Empty;
 
             json["Serilog"] ??= new JsonObject();
             json["Serilog"]!["MinimumLevel"] = _logLevelCombo.SelectedItem as string ?? "Information";
