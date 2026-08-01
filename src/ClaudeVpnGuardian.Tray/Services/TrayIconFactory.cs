@@ -1,5 +1,7 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
+using System.Runtime.InteropServices;
 using ClaudeVpnGuardian.Tray.Models;
 
 namespace ClaudeVpnGuardian.Tray.Services;
@@ -37,8 +39,25 @@ public static class TrayIconFactory
         }
 
         var hIcon = bitmap.GetHicon();
-        return Icon.FromHandle(hIcon);
+        try
+        {
+            using var tempIcon = Icon.FromHandle(hIcon);
+            using var stream = new MemoryStream();
+            tempIcon.Save(stream);
+            stream.Position = 0;
+            return new Icon(stream);
+        }
+        finally
+        {
+            if (hIcon != IntPtr.Zero)
+            {
+                DestroyIcon(hIcon);
+            }
+        }
     }
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr handle);
 
     public static string Tooltip(TrayState state, string? extraLine = null)
     {
