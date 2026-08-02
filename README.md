@@ -193,7 +193,7 @@ Restart-Service ClaudeVpnGuardian   # after configuring via the Tray app
     "AdapterPatterns": ["Fortinet", "SSL VPN", "NetMod", "WireGuard"],
     "VpnClientExecutables": ["FortiClient.exe", "FortiSSLVPNdaemon.exe", "FortiTray.exe", "NetMod.exe"]
   },
-  "Claude": { "ProcessNames": ["Claude", "node"], "AutoRestart": true },
+  "Claude": { "ProcessNames": ["Claude", "node"], "KillProcessOnBreach": true, "AutoRestart": true },
   "Dns": { "KillSwitchDns": ["127.0.0.1"] }
 }
 ```
@@ -206,6 +206,14 @@ Restart-Service ClaudeVpnGuardian   # after configuring via the Tray app
   hardcoded path) and are **always** allowed through the lockdown, so the VPN client
   can redial even while everything else is blocked - see `SECURITY.md` for why this
   exception exists and why it's safe.
+- `Claude.KillProcessOnBreach` decides what happens to Claude the moment the VPN
+  becomes unhealthy. `true` (the default) kills the entire Claude process tree, as
+  it always has. Set it to `false` for **block-only mode**: Claude is never killed -
+  its traffic stays blocked by the same network-wide default-deny lockdown and the
+  per-executable firewall block rules, the Tray pops a "VPN disconnected" balloon, and
+  Claude keeps running until the VPN reconnects. Either way, no packet leaves through
+  any other channel while the VPN is down. (Auto-restart only applies in kill mode,
+  since block-only mode never terminates anything.)
 
 See `src/ClaudeVpnGuardian/appsettings.json` for every other tunable (connectivity
 test hosts/timeouts, GeoIP/public-IP provider lists and cache TTL, blocked country
@@ -317,10 +325,12 @@ scenarios terminate it by design.
 3. **VPN disconnected while Claude is running** - with Claude open and the VPN
    healthy, disconnect the VPN. Expect within ~2s (or within `WatchdogIntervalSeconds`
    if the disconnect doesn't fire a network-change event): "VPN lost / unhealthy" in
-   the log, `DefaultOutboundAction=Block` on all firewall profiles
-   (`Get-NetFirewallProfile | Select Name,DefaultOutboundAction`), DNS on other
-   adapters flipped to `127.0.0.1`, and Claude/Node terminated
-   (`Get-Process Claude,node` empty).
+    the log, `DefaultOutboundAction=Block` on all firewall profiles
+    (`Get-NetFirewallProfile | Select Name,DefaultOutboundAction`), DNS on other
+    adapters flipped to `127.0.0.1`, and Claude/Node terminated
+    (`Get-Process Claude,node` empty). With `Claude.KillProcessOnBreach: false`,
+    expect Claude to instead stay running (`Get-Process Claude` non-empty) while
+    every other check above still holds, plus a "VPN disconnected" tray balloon.
 4. **VPN client can still redial while locked down** - with the VPN down and
    lockdown engaged, confirm the VPN client process itself can still reach the
    internet (check its own logs for a reconnect attempt, or that its executable has

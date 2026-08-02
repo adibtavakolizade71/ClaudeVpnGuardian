@@ -232,6 +232,17 @@ public partial class App : System.Windows.Application
         if (polled.State != _lastState)
         {
             Log.Information("Tray state changed: {Previous} -> {Current} (service status: {ServiceStatus})", _lastState, polled.State, polled.ServiceStatus);
+
+            // Only announce a genuine healthy -> unhealthy drop (not the initial
+            // fail-closed startup sequence, which starts at Connecting), so the user
+            // is told the moment the VPN goes away that everything is blocked until it
+            // reconnects - the message the kill switch relies on when Claude is left
+            // running in block-only mode (Claude:KillProcessOnBreach=false).
+            if (polled.State == TrayState.LockdownActive && _lastState == TrayState.Protected)
+            {
+                NotifyVpnDisconnected();
+            }
+
             _lastState = polled.State;
         }
 
@@ -256,6 +267,15 @@ public partial class App : System.Windows.Application
             10000,
             "Claude VPN Guardian",
             "The service stopped unexpectedly. Click here, or use the tray menu, to Restart Service or run Emergency Restore.",
+            ToolTipIcon.Warning);
+    }
+
+    private void NotifyVpnDisconnected()
+    {
+        _notifyIcon?.ShowBalloonTip(
+            10000,
+            "Claude VPN Guardian",
+            "VPN disconnected - all network traffic is blocked until the VPN reconnects.",
             ToolTipIcon.Warning);
     }
 

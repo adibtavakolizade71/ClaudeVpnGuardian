@@ -82,10 +82,13 @@ public sealed class ClaudeProcessGuardService : IClaudeProcessGuardService, IDis
 
             if (string.Equals(name, _rootProcessName, StringComparison.OrdinalIgnoreCase))
             {
+                // Always track + record the path (the firewall application-block rules
+                // need every known Claude executable path regardless of kill mode), but
+                // only kill on sight when KillProcessOnBreach is on.
                 _trackedRootPids[processId] = 1;
                 RecordPathIfAvailable(processId);
 
-                if (!_vpnHealthy)
+                if (!_vpnHealthy && _options.KillProcessOnBreach)
                 {
                     _logger.LogWarning("{Process} (pid {Pid}) started while VPN is unhealthy - terminating immediately", processName, processId);
                     KillProcessTree(processId);
@@ -98,7 +101,7 @@ public sealed class ClaudeProcessGuardService : IClaudeProcessGuardService, IDis
                 {
                     RecordPathIfAvailable(processId);
 
-                    if (!_vpnHealthy)
+                    if (!_vpnHealthy && _options.KillProcessOnBreach)
                     {
                         _logger.LogWarning("{Process} (pid {Pid}) spawned by Claude while VPN is unhealthy - terminating immediately", processName, processId);
                         KillProcessTree(processId);
@@ -151,6 +154,36 @@ public sealed class ClaudeProcessGuardService : IClaudeProcessGuardService, IDis
         var rootProcesses = SafeGetProcessesByName(_rootProcessName).ToList();
         if (rootProcesses.Count == 0)
         {
+            return Task.CompletedTask;
+        }
+
+        if (!_options.KillProcessOnBreach)
+        {
+            // Block-only mode: never kill Claude. The network-wide default-deny
+            // lockdown (FirewallGuardService) already blocks every packet that isn't
+            // explicitly allowed (VPN client / VPN adapter), and the application-block
+            // rules below are defense in depth - so all we need to do here is make
+            // sure every currently-running Claude executable path is known to the
+            // firewall rule set. Nothing is terminated and nothing is remembered for
+            // auto-restart.
+            foreach (var root in rootProcesses)
+            {
+                using (root)
+                {
+                    var path = SafeGetExePath(root);
+                    if (path is not null)
+                    {
+                        RememberPath(path);
+                        _lastKnownRootExePath = path;
+                    }
+                }
+            }
+
+            _logger.LogWarning(
+                "VPN unhealthy but Claude:Process:KillProcessOnBreach is off - NOT terminating {RootName} process tree; " +
+                "its traffic stays blocked by the firewall lockdown until the VPN reconnects",
+                _rootProcessName);
+
             return Task.CompletedTask;
         }
 

@@ -186,6 +186,9 @@ Two complementary mechanisms:
    child name (e.g. `node`) is checked via an ancestry walk (WMI `ParentProcessId`,
    up to 8 hops) against the set of currently-tracked root PIDs before being killed -
    this is what guarantees an unrelated developer's own `node.exe` is never touched.
+   Tracking and path-recording happen unconditionally (the firewall application-block
+   rules need every known Claude executable path regardless of kill mode); only the
+   kill itself is gated on `Claude:KillProcessOnBreach`.
 2. **Bulk (`TerminateAsync`)** - called whenever the health evaluation is unhealthy.
    Builds an explicit process tree from a single WMI snapshot (every process's
    `ProcessId`/`ParentProcessId`/`Name`), computes the exact descendant set of every
@@ -195,6 +198,16 @@ Two complementary mechanisms:
    This replaced an earlier version that relied on `Process.Kill(entireProcessTree:
    true)`, whose internal tree-walking algorithm can miss a descendant that was
    reparented after its immediate parent already exited.
+
+`Claude:KillProcessOnBreach` (default `true`) is the switch between the two modes
+above. With it `false`, every kill path is skipped - `OnProcessStarted` still tracks
+new Claude launches and `TerminateAsync` still records every currently-running Claude
+executable path (so the per-executable firewall block rules stay complete), but nothing
+is ever terminated and `_wasRunningBeforeKill` is never set, so `RestartIfNeededAsync`
+has nothing to restart. Claude's traffic remains blocked by the network-wide
+default-deny lockdown (`FirewallGuardService.ApplyLockdownAsync`) plus the application
+block rules, and the Tray shows a "VPN disconnected" balloon on the healthy ->
+unhealthy transition - the process simply keeps running until the VPN reconnects.
 
 Executable paths are learned purely by inspecting live processes
 (`Process.MainModule.FileName`) - never hardcoded - and persisted to

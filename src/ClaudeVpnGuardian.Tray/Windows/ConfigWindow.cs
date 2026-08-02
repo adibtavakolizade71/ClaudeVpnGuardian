@@ -24,6 +24,7 @@ public sealed class ConfigWindow : Window
     private readonly TextBox _publicIpProvidersBox = new();
     private readonly TextBox _watchdogIntervalBox = new();
     private readonly ComboBox _logLevelCombo = new();
+    private readonly CheckBox _killClaudeOnBreachCheck = new() { Content = "Kill Claude when the VPN becomes unhealthy (uncheck to only block its traffic and notify)" };
     private readonly CheckBox _timeZoneEnabledCheck = new() { Content = "Force system time zone while protected (restored when protection is disabled)" };
     private readonly ComboBox _timeZoneCombo = new() { DisplayMemberPath = nameof(TimeZoneInfo.DisplayName) };
     private readonly TextBlock _timeZoneHintText = new() { Text = "Leave the time zone unselected to automatically use the time zone of the country the VPN is connected to.", TextWrapping = TextWrapping.Wrap, FontSize = 11, Opacity = 0.8 };
@@ -49,6 +50,8 @@ public sealed class ConfigWindow : Window
 
         _logLevelCombo.ItemsSource = new[] { "Verbose", "Debug", "Information", "Warning", "Error", "Fatal" };
         stack.Children.Add(Labeled("Logging level:", _logLevelCombo));
+
+        stack.Children.Add(_killClaudeOnBreachCheck);
 
         _timeZoneCombo.ItemsSource = TimeZoneInfo.GetSystemTimeZones();
         _timeZoneCombo.IsEnabled = false;
@@ -108,6 +111,8 @@ public sealed class ConfigWindow : Window
             _watchdogIntervalBox.Text = json?["Vpn"]?["WatchdogIntervalSeconds"]?.GetValue<int>().ToString() ?? "10";
             _logLevelCombo.SelectedItem = json?["Serilog"]?["MinimumLevel"]?.GetValue<string>() ?? "Information";
 
+            _killClaudeOnBreachCheck.IsChecked = json?["Claude"]?["KillProcessOnBreach"]?.GetValue<bool>() ?? true;
+
             var timeZoneSection = json?["TimeZone"];
             _timeZoneEnabledCheck.IsChecked = timeZoneSection?["Enabled"]?.GetValue<bool>() ?? false;
             var timeZoneId = timeZoneSection?["TimeZoneId"]?.GetValue<string>() ?? string.Empty;
@@ -164,6 +169,9 @@ public sealed class ConfigWindow : Window
 
             json["Dns"] ??= new JsonObject();
             json["Dns"]!["KillSwitchDns"] = SplitToArray(_dnsKillSwitchBox.Text);
+
+            json["Claude"] ??= new JsonObject();
+            json["Claude"]!["KillProcessOnBreach"] = _killClaudeOnBreachCheck.IsChecked == true;
 
             json["TimeZone"] ??= new JsonObject();
             json["TimeZone"]!["Enabled"] = _timeZoneEnabledCheck.IsChecked == true;

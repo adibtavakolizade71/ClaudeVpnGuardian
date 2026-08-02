@@ -40,6 +40,17 @@ public class OptionsDefaultsTests
     }
 
     [Fact]
+    public void ClaudeOptions_KillProcessOnBreachDefaultsTrue()
+    {
+        // Killing the Claude process tree when the VPN becomes unhealthy is the
+        // historical, fail-closed default - the opt-out (block-only mode) must never
+        // become the shipped default.
+        var options = new ClaudeOptions();
+
+        Assert.True(options.KillProcessOnBreach);
+    }
+
+    [Fact]
     public void VpnOptions_VpnClientExecutables_DefaultsEmpty()
     {
         // No vendor should be assumed out of the box - appsettings.json ships an
